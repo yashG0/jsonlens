@@ -3,11 +3,23 @@
   <object class="AdwShortcutsDialog" id="shortcuts_dialog">
     <child>
       <object class="AdwShortcutsSection">
-        <property name="title" translatable="yes">Files &amp; Input</property>
+        <property name="title" translatable="yes">Files &amp; Tabs</property>
         <child>
           <object class="AdwShortcutsItem">
             <property name="title" translatable="yes" context="shortcut window">Open JSON File</property>
             <property name="action-name">win.open</property>
+          </object>
+        </child>
+        <child>
+          <object class="AdwShortcutsItem">
+            <property name="title" translatable="yes" context="shortcut window">New Tab</property>
+            <property name="action-name">win.new-tab</property>
+          </object>
+        </child>
+        <child>
+          <object class="AdwShortcutsItem">
+            <property name="title" translatable="yes" context="shortcut window">Close Current Tab</property>
+            <property name="action-name">win.close-tab</property>
           </object>
         </child>
         <child>
@@ -37,11 +49,17 @@
     </child>
     <child>
       <object class="AdwShortcutsSection">
-        <property name="title" translatable="yes">Editing &amp; Search</property>
+        <property name="title" translatable="yes">Editing, Search &amp; Query</property>
         <child>
           <object class="AdwShortcutsItem">
             <property name="title" translatable="yes" context="shortcut window">Find in JSON</property>
             <property name="action-name">win.search</property>
+          </object>
+        </child>
+        <child>
+          <object class="AdwShortcutsItem">
+            <property name="title" translatable="yes" context="shortcut window">Toggle JSONPath Query Bar</property>
+            <property name="action-name">win.query</property>
           </object>
         </child>
         <child>

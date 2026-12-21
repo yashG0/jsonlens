@@ -61,3 +61,38 @@
     opacity: 0.55;
     font-style: italic;
 }
+
+.query-drawer {
+    border-top: 1px solid @borders;
+    background-color: @view_bg_color;
+}
+
+.query-bar {
+    padding: 6px 10px;
+    border-bottom: 1px solid alpha(@borders, 0.6);
+}
+
+.query-entry {
+    font-family: monospace;
+}
+
+.query-error {
+    color: @error_color;
+}
+
+.status-bar {
+    padding: 4px 12px;
+    border-top: 1px solid @borders;
+    background-color: @headerbar_bg_color;
+    font-size: 0.85em;
+}
+
+.status-valid {
+    color: @success_color;
+    font-weight: 600;
+}
+
+.status-invalid {
+    color: @error_color;
+    font-weight: 600;
+}

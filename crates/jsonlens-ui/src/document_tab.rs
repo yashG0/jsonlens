@@ -1,0 +1,575 @@
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+use adw::prelude::*;
+use gettextrs::gettext;
+use gtk::{gdk, gio, glib};
+use jsonlens_core::{DocumentStats, JsonError, JsonValue};
+
+use crate::raw_view::RawView;
+use crate::tree_view::JsonTreeView;
+
+const QUERY_DEBOUNCE: Duration = Duration::from_millis(150);
+
+/// State reported to the parent window whenever a tab's parsed status or metrics change.
+#[derive(Debug, Clone)]
+pub enum DocState {
+    Empty,
+    Valid(DocumentStats),
+    Invalid(JsonError),
+}
+
+pub struct TabCallbacks {
+    pub on_toast: Rc<dyn Fn(&str)>,
+    pub on_state_changed: Rc<dyn Fn()>,
+    pub on_open_query_result: Rc<dyn Fn(String, String)>,
+}
+
+/// Self-contained document tab holding empty state, Tree/Raw views, and a live JSONPath drawer.
+pub struct DocumentTab {
+    container: gtk::Box,
+    content_stack: gtk::Stack,
+    view_stack: adw::ViewStack,
+    raw_view: RawView,
+    tree_view: JsonTreeView,
+    query_revealer: gtk::Revealer,
+    query_entry: gtk::Entry,
+    query_status_label: gtk::Label,
+    query_tree_view: JsonTreeView,
+    current_doc: Rc<RefCell<Option<Arc<JsonValue>>>>,
+    last_query_result_json: Rc<RefCell<Option<String>>>,
+    doc_state: Rc<RefCell<DocState>>,
+    query_gen: Rc<Cell<u64>>,
+    pending_query_timeout: Rc<RefCell<Option<glib::SourceId>>>,
+    title: RefCell<String>,
+    file_path: RefCell<Option<String>>,
+    on_state_changed: Rc<dyn Fn()>,
+    on_toast: Rc<dyn Fn(&str)>,
+}
+
+impl DocumentTab {
+    pub fn new(callbacks: TabCallbacks) -> Self {
+        let on_toast = Rc::clone(&callbacks.on_toast);
+        let on_state_changed = Rc::clone(&callbacks.on_state_changed);
+
+        let raw_view = RawView::new();
+
+        let view_stack = adw::ViewStack::builder()
+            .hexpand(true)
+            .vexpand(true)
+            .build();
+
+        let tree_view = {
+            let view_stack_weak = view_stack.downgrade();
+            let on_switch_raw = Rc::new(move || {
+                if let Some(vs) = view_stack_weak.upgrade() {
+                    vs.set_visible_child_name("raw");
+                }
+            });
+            JsonTreeView::new(Rc::clone(&on_toast), on_switch_raw)
+        };
+
+        let tree_page = view_stack.add_titled(tree_view.widget(), Some("tree"), &gettext("Tree"));
+        tree_page.set_icon_name(Some("view-list-symbolic"));
+
+        let raw_page = view_stack.add_titled(raw_view.widget(), Some("raw"), &gettext("Raw"));
+        raw_page.set_icon_name(Some("text-x-generic-symbolic"));
+
+        // Empty state page.
+        let open_btn = gtk::Button::builder()
+            .label(gettext("Open File…"))
+            .action_name("win.open")
+            .css_classes(["suggested-action", "pill"])
+            .build();
+        let paste_btn = gtk::Button::builder()
+            .label(gettext("Paste from Clipboard"))
+            .action_name("win.paste")
+            .css_classes(["pill"])
+            .build();
+        let btn_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .halign(gtk::Align::Center)
+            .spacing(12)
+            .build();
+        btn_box.append(&open_btn);
+        btn_box.append(&paste_btn);
+
+        let status_page = adw::StatusPage::builder()
+            .icon_name("me.yashgaurkar.JsonLens")
+            .title(gettext("Open a JSON File"))
+            .description(gettext(
+                "Drop a .json file here, paste from clipboard, or open one from disk.",
+            ))
+            .child(&btn_box)
+            .build();
+
+        let content_stack = gtk::Stack::builder()
+            .transition_type(gtk::StackTransitionType::Crossfade)
+            .hexpand(true)
+            .vexpand(true)
+            .build();
+        content_stack.add_named(&status_page, Some("empty"));
+        content_stack.add_named(&view_stack, Some("viewer"));
+        content_stack.set_visible_child_name("empty");
+
+        // Collapsible bottom JSONPath query drawer.
+        let query_entry = gtk::Entry::builder()
+            .placeholder_text(gettext("JSONPath filter, e.g. $.items[?@.active == true].id"))
+            .hexpand(true)
+            .css_classes(["query-entry"])
+            .build();
+        query_entry.set_icon_from_icon_name(
+            gtk::EntryIconPosition::Primary,
+            Some("funnel-symbolic"),
+        );
+
+        let query_status_label = gtk::Label::builder()
+            .xalign(1.0)
+            .css_classes(["dim-label", "caption"])
+            .build();
+
+        let copy_result_btn = gtk::Button::builder()
+            .icon_name("edit-copy-symbolic")
+            .tooltip_text(gettext("Copy Filtered Result"))
+            .sensitive(false)
+            .css_classes(["flat"])
+            .build();
+
+        let open_result_btn = gtk::Button::builder()
+            .icon_name("tab-new-symbolic")
+            .tooltip_text(gettext("Open Filtered Result in New Tab"))
+            .sensitive(false)
+            .css_classes(["flat"])
+            .build();
+
+        let close_query_btn = gtk::Button::builder()
+            .icon_name("window-close-symbolic")
+            .tooltip_text(gettext("Close Query Bar (Escape)"))
+            .css_classes(["flat", "circular"])
+            .build();
+
+        let query_bar = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(6)
+            .css_classes(["query-bar"])
+            .build();
+        query_bar.append(&query_entry);
+        query_bar.append(&query_status_label);
+        query_bar.append(&copy_result_btn);
+        query_bar.append(&open_result_btn);
+        query_bar.append(&close_query_btn);
+
+        let query_tree_view = {
+            let noop = Rc::new(|| {});
+            JsonTreeView::new(Rc::clone(&on_toast), noop)
+        };
+        query_tree_view.widget().set_height_request(190);
+
+        let drawer_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .css_classes(["query-drawer"])
+            .build();
+        drawer_box.append(&query_bar);
+        drawer_box.append(query_tree_view.widget());
+
+        let query_revealer = gtk::Revealer::builder()
+            .transition_type(gtk::RevealerTransitionType::SlideUp)
+            .reveal_child(false)
+            .child(&drawer_box)
+            .build();
+
+        let container = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .hexpand(true)
+            .vexpand(true)
+            .build();
+        container.append(&content_stack);
+        container.append(&query_revealer);
+
+        let current_doc: Rc<RefCell<Option<Arc<JsonValue>>>> = Rc::new(RefCell::new(None));
+        let last_query_result_json: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+        let doc_state = Rc::new(RefCell::new(DocState::Empty));
+        let query_gen = Rc::new(Cell::new(0u64));
+        let pending_query_timeout: Rc<RefCell<Option<glib::SourceId>>> =
+            Rc::new(RefCell::new(None));
+
+        let tab = Self {
+            container,
+            content_stack,
+            view_stack,
+            raw_view,
+            tree_view,
+            query_revealer,
+            query_entry,
+            query_status_label,
+            query_tree_view,
+            current_doc,
+            last_query_result_json,
+            doc_state,
+            query_gen,
+            pending_query_timeout,
+            title: RefCell::new(gettext("Untitled")),
+            file_path: RefCell::new(None),
+            on_state_changed,
+            on_toast,
+        };
+
+        tab.wire_signals(
+            &copy_result_btn,
+            &open_result_btn,
+            &close_query_btn,
+            callbacks.on_open_query_result,
+        );
+        tab
+    }
+
+    fn wire_signals(
+        &self,
+        copy_result_btn: &gtk::Button,
+        open_result_btn: &gtk::Button,
+        close_query_btn: &gtk::Button,
+        on_open_query_result: Rc<dyn Fn(String, String)>,
+    ) {
+        // Escape in query entry closes drawer.
+        {
+            let revealer_weak = self.query_revealer.downgrade();
+            let key_controller = gtk::EventControllerKey::new();
+            key_controller.connect_key_pressed(move |_, key, _, _| {
+                if key == gdk::Key::Escape {
+                    if let Some(rev) = revealer_weak.upgrade() {
+                        rev.set_reveal_child(false);
+                    }
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            });
+            self.query_entry.add_controller(key_controller);
+        }
+
+        // Close drawer button.
+        {
+            let revealer_weak = self.query_revealer.downgrade();
+            close_query_btn.connect_clicked(move |_| {
+                if let Some(rev) = revealer_weak.upgrade() {
+                    rev.set_reveal_child(false);
+                }
+            });
+        }
+
+        // Copy filtered result.
+        {
+            let last_json = Rc::clone(&self.last_query_result_json);
+            let on_toast = Rc::clone(&self.on_toast);
+            let btn_weak = copy_result_btn.downgrade();
+            copy_result_btn.connect_clicked(move |_| {
+                if let (Some(json), Some(btn)) =
+                    (last_json.borrow().clone(), btn_weak.upgrade())
+                {
+                    btn.clipboard().set_text(&json);
+                    on_toast(&gettext("Copied query result"));
+                }
+            });
+        }
+
+        // Open filtered result in new tab.
+        {
+            let last_json = Rc::clone(&self.last_query_result_json);
+            let entry_weak = self.query_entry.downgrade();
+            open_result_btn.connect_clicked(move |_| {
+                if let Some(json) = last_json.borrow().clone() {
+                    let expr = entry_weak
+                        .upgrade()
+                        .map(|e| e.text().to_string())
+                        .unwrap_or_default();
+                    let tab_title = if expr.is_empty() {
+                        gettext("Query Result")
+                    } else {
+                        expr
+                    };
+                    on_open_query_result(tab_title, json);
+                }
+            });
+        }
+    }
+
+    /// Connects callbacks that need an `Rc<DocumentTab>` handle (called once right after wrapping).
+    pub fn bind_self(self_rc: &Rc<Self>) {
+        let tab_weak = Rc::downgrade(self_rc);
+        self_rc.raw_view.set_on_parsed(Rc::new(move |parsed| {
+            let Some(tab) = tab_weak.upgrade() else {
+                return;
+            };
+            match parsed {
+                None => {
+                    tab.current_doc.borrow_mut().take();
+                    tab.doc_state.replace(DocState::Empty);
+                    tab.tree_view.clear();
+                    tab.schedule_query();
+                }
+                Some(Ok((doc, stats))) => {
+                    tab.current_doc.borrow_mut().replace(Arc::clone(&doc));
+                    tab.doc_state.replace(DocState::Valid(stats));
+                    tab.tree_view.set_document(doc);
+                    tab.schedule_query();
+                }
+                Some(Err(err)) => {
+                    tab.current_doc.borrow_mut().take();
+                    tab.doc_state.replace(DocState::Invalid(err.clone()));
+                    tab.tree_view.set_invalid(&err);
+                    tab.clear_query_result(&gettext("Fix JSON errors to run queries"));
+                }
+            }
+            (tab.on_state_changed)();
+        }));
+
+        let tab_weak = Rc::downgrade(self_rc);
+        self_rc.raw_view.buffer().connect_changed(move |_| {
+            if let Some(tab) = tab_weak.upgrade() {
+                (tab.on_state_changed)();
+            }
+        });
+
+        let tab_weak = Rc::downgrade(self_rc);
+        self_rc.query_entry.connect_changed(move |_| {
+            if let Some(tab) = tab_weak.upgrade() {
+                tab.schedule_query();
+            }
+        });
+
+        let tab_weak = Rc::downgrade(self_rc);
+        self_rc.query_entry.connect_activate(move |_| {
+            if let Some(tab) = tab_weak.upgrade() {
+                tab.run_query_now();
+            }
+        });
+
+        let tab_weak = Rc::downgrade(self_rc);
+        self_rc
+            .raw_view
+            .search_bar()
+            .connect_search_mode_enabled_notify(move |_| {
+                if let Some(tab) = tab_weak.upgrade() {
+                    (tab.on_state_changed)();
+                }
+            });
+
+        let tab_weak = Rc::downgrade(self_rc);
+        self_rc
+            .query_revealer
+            .connect_reveal_child_notify(move |_| {
+                if let Some(tab) = tab_weak.upgrade() {
+                    (tab.on_state_changed)();
+                }
+            });
+    }
+
+    fn schedule_query(self: &Rc<Self>) {
+        if let Some(id) = self.pending_query_timeout.borrow_mut().take() {
+            id.remove();
+        }
+        let next_gen = self.query_gen.get().wrapping_add(1);
+        self.query_gen.set(next_gen);
+
+        let tab_weak = Rc::downgrade(self);
+        let timeout_ref = Rc::clone(&self.pending_query_timeout);
+        let source_id = glib::timeout_add_local_once(QUERY_DEBOUNCE, move || {
+            timeout_ref.borrow_mut().take();
+            if let Some(tab) = tab_weak.upgrade() {
+                tab.execute_query(next_gen);
+            }
+        });
+        self.pending_query_timeout.borrow_mut().replace(source_id);
+    }
+
+    fn run_query_now(self: &Rc<Self>) {
+        if let Some(id) = self.pending_query_timeout.borrow_mut().take() {
+            id.remove();
+        }
+        let next_gen = self.query_gen.get().wrapping_add(1);
+        self.query_gen.set(next_gen);
+        self.execute_query(next_gen);
+    }
+
+    fn clear_query_result(&self, status: &str) {
+        self.query_tree_view.clear();
+        self.last_query_result_json.borrow_mut().take();
+        self.query_status_label.set_text(status);
+        self.query_status_label.remove_css_class("query-error");
+        self.set_query_action_buttons_sensitive(false);
+    }
+
+    fn set_query_action_buttons_sensitive(&self, sensitive: bool) {
+        // Query bar layout: [entry, status_label, copy_btn, open_btn, close_btn]
+        if let Some(copy_btn) = self
+            .query_status_label
+            .next_sibling()
+            .and_then(|w| w.downcast::<gtk::Button>().ok())
+        {
+            copy_btn.set_sensitive(sensitive);
+            if let Some(open_btn) = copy_btn
+                .next_sibling()
+                .and_then(|w| w.downcast::<gtk::Button>().ok())
+            {
+                open_btn.set_sensitive(sensitive);
+            }
+        }
+    }
+
+    fn execute_query(self: &Rc<Self>, expected_gen: u64) {
+        let expr = self.query_entry.text().to_string();
+        if expr.trim().is_empty() {
+            self.query_entry.remove_css_class("error");
+            self.clear_query_result("");
+            return;
+        }
+
+        let Some(doc) = self.current_doc.borrow().clone() else {
+            self.query_entry.remove_css_class("error");
+            self.clear_query_result(&gettext("No valid JSON document"));
+            return;
+        };
+
+        let tab_weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let expr_clone = expr.clone();
+            let result = gio::spawn_blocking(move || {
+                let res = jsonlens_core::evaluate_query(&doc, &expr_clone)?;
+                let pretty = serde_json_pretty(&res.value);
+                Ok::<_, jsonlens_core::QueryError>((res, pretty))
+            })
+            .await;
+
+            let Some(tab) = tab_weak.upgrade() else {
+                return;
+            };
+            if tab.query_gen.get() != expected_gen {
+                return;
+            }
+            let Ok(outcome) = result else {
+                return;
+            };
+
+            match outcome {
+                Ok((res, pretty)) => {
+                    tab.query_entry.remove_css_class("error");
+                    tab.query_status_label.remove_css_class("query-error");
+                    let label = match res.match_count {
+                        0 => gettext("No matches"),
+                        1 => gettext("1 match"),
+                        n => format!("{n} {}", gettext("matches")),
+                    };
+                    tab.query_status_label.set_text(&label);
+                    tab.last_query_result_json.borrow_mut().replace(pretty);
+                    tab.query_tree_view.set_document(Arc::new(res.value));
+                    tab.set_query_action_buttons_sensitive(true);
+                }
+                Err(err) => {
+                    tab.query_entry.add_css_class("error");
+                    tab.query_status_label.add_css_class("query-error");
+                    tab.query_status_label.set_text(&err.message);
+                    tab.query_tree_view.clear();
+                    tab.last_query_result_json.borrow_mut().take();
+                    tab.set_query_action_buttons_sensitive(false);
+                }
+            }
+        });
+    }
+
+    pub fn widget(&self) -> &gtk::Box {
+        &self.container
+    }
+
+    pub fn view_stack(&self) -> &adw::ViewStack {
+        &self.view_stack
+    }
+
+    pub fn raw_view(&self) -> &RawView {
+        &self.raw_view
+    }
+
+    pub fn tree_view(&self) -> &JsonTreeView {
+        &self.tree_view
+    }
+
+    pub fn doc_state(&self) -> DocState {
+        self.doc_state.borrow().clone()
+    }
+
+    pub fn title(&self) -> String {
+        self.title.borrow().clone()
+    }
+
+    pub fn file_path(&self) -> Option<String> {
+        self.file_path.borrow().clone()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.content_stack.visible_child_name().as_deref() == Some("empty")
+    }
+
+    pub fn is_viewing(&self) -> bool {
+        self.content_stack.visible_child_name().as_deref() == Some("viewer")
+    }
+
+    pub fn has_raw_content(&self) -> bool {
+        !self.raw_view.is_empty()
+    }
+
+    pub fn is_search_active(&self) -> bool {
+        self.raw_view.search_bar().is_search_mode()
+    }
+
+    pub fn is_query_active(&self) -> bool {
+        self.query_revealer.reveals_child()
+    }
+
+    pub fn set_search_active(&self, active: bool) {
+        if active && self.view_stack.visible_child_name().as_deref() != Some("raw") {
+            self.view_stack.set_visible_child_name("raw");
+        }
+        self.raw_view.set_search_active(active);
+    }
+
+    pub fn set_query_active(&self, active: bool) {
+        self.query_revealer.set_reveal_child(active);
+        if active {
+            self.query_entry.grab_focus();
+            self.query_entry.select_region(0, -1);
+        }
+    }
+
+    pub fn show_view(&self, name: &str) {
+        if self.is_viewing() {
+            self.view_stack.set_visible_child_name(name);
+            if name == "tree" {
+                self.tree_view.list_view().grab_focus();
+            }
+        }
+    }
+
+    pub fn load_text(&self, text: &str, title: Option<&str>, file_path: Option<String>) {
+        self.raw_view.set_text(text);
+        self.raw_view.parse_now();
+        let display_title = title
+            .filter(|t| !t.is_empty())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| gettext("Untitled"));
+        self.title.replace(display_title);
+        self.file_path.replace(file_path);
+        self.content_stack.set_visible_child_name("viewer");
+        (self.on_state_changed)();
+    }
+
+    pub fn set_error(&self, err: JsonError) {
+        self.raw_view.show_error(err.clone());
+        self.tree_view.set_invalid(&err);
+        self.doc_state.replace(DocState::Invalid(err));
+        (self.on_state_changed)();
+    }
+}
+
+fn serde_json_pretty(value: &JsonValue) -> String {
+    jsonlens_core::tree::raw_value_json(value)
+}

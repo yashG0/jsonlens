@@ -53,7 +53,7 @@ mod imp {
             let application = self.obj();
             let window = application.ensure_window();
 
-            if let Some(file) = files.first() {
+            for file in files {
                 window.open_file(file);
             }
 
@@ -113,8 +113,11 @@ impl JsonlensApplication {
     fn setup_accels(&self) {
         self.set_accels_for_action("app.quit", &["<Control>q"]);
         self.set_accels_for_action("app.shortcuts", &["<Control>question"]);
+        self.set_accels_for_action("win.new-tab", &["<Control>t"]);
+        self.set_accels_for_action("win.close-tab", &["<Control>w"]);
         self.set_accels_for_action("win.open", &["<Control>o"]);
         self.set_accels_for_action("win.search", &["<Control>f"]);
+        self.set_accels_for_action("win.query", &["<Control>l"]);
         self.set_accels_for_action("win.format", &["<Control><Shift>f"]);
         self.set_accels_for_action("win.minify", &["<Control><Shift>m"]);
         self.set_accels_for_action("win.view-tree", &["<Control>1"]);

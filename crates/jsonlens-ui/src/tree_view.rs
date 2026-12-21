@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use adw::prelude::*;
 use gettextrs::gettext;
@@ -23,7 +24,7 @@ const TYPE_CSS_CLASSES: &[&str] = &[
 ];
 
 struct NodeData {
-    doc: Rc<JsonValue>,
+    doc: Arc<JsonValue>,
     segments: Vec<PathSegment>,
     key_display: String,
     raw_key: Option<String>,
@@ -64,7 +65,7 @@ impl JsonNodeObject {
         obj
     }
 
-    pub fn new_root(doc: Rc<JsonValue>) -> Self {
+    pub fn new_root(doc: Arc<JsonValue>) -> Self {
         let value_preview = value_preview(&doc);
         let value_kind = value_kind(&doc);
         let child_count = child_count(&doc);
@@ -172,7 +173,7 @@ impl JsonNodeObject {
                     segments.push(PathSegment::Key(key.clone()));
 
                     let node = Self::from_data(NodeData {
-                        doc: Rc::clone(&data.doc),
+                        doc: Arc::clone(&data.doc),
                         segments,
                         key_display: format!("{key}:"),
                         raw_key: Some(key.clone()),
@@ -192,7 +193,7 @@ impl JsonNodeObject {
                     segments.push(PathSegment::Index(idx));
 
                     let node = Self::from_data(NodeData {
-                        doc: Rc::clone(&data.doc),
+                        doc: Arc::clone(&data.doc),
                         segments,
                         key_display: format!("[{idx}]"),
                         raw_key: None,
@@ -603,7 +604,7 @@ impl JsonTreeView {
     }
 
     /// Replaces the tree document lazily, expanding only the root level.
-    pub fn set_document(&self, doc: Rc<JsonValue>) {
+    pub fn set_document(&self, doc: Arc<JsonValue>) {
         let root_node = JsonNodeObject::new_root(doc);
         let existing = self.root_store.n_items();
         self.root_store.splice(0, existing, &[root_node]);

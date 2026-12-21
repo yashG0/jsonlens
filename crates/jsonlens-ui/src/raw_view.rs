@@ -1,16 +1,17 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::{gdk, gio, glib};
-use jsonlens_core::{JsonError, JsonValue};
+use jsonlens_core::{DocumentStats, JsonError, JsonValue};
 use sourceview5::prelude::*;
 
 const VALIDATION_DEBOUNCE: Duration = Duration::from_millis(180);
 
-pub type ParsedCallback = Rc<dyn Fn(Option<Result<Rc<JsonValue>, JsonError>>)>;
+pub type ParsedCallback = Rc<dyn Fn(Option<Result<(Arc<JsonValue>, DocumentStats), JsonError>>)>;
 
 /// Syntax-highlighted JSON viewer/editor with async validation banner and search bar.
 pub struct RawView {
@@ -512,7 +513,8 @@ impl RawView {
         let on_parsed = Rc::clone(on_parsed);
 
         glib::spawn_future_local(async move {
-            let result = gio::spawn_blocking(move || jsonlens_core::parse_json(&text)).await;
+            let result =
+                gio::spawn_blocking(move || jsonlens_core::parse_json_with_stats(&text)).await;
 
             // Discard stale results from earlier edits.
             if validation_gen.get() != expected_gen {
@@ -524,13 +526,13 @@ impl RawView {
             };
 
             match parsed {
-                Ok(value) => {
+                Ok((value, stats)) => {
                     current_error.borrow_mut().take();
                     if let Some(banner) = banner_weak.upgrade() {
                         banner.set_revealed(false);
                     }
                     if let Some(cb) = on_parsed.borrow().as_ref() {
-                        cb(Some(Ok(Rc::new(value))));
+                        cb(Some(Ok((Arc::new(value), stats))));
                     }
                 }
                 Err(err) => {

@@ -5,9 +5,9 @@ use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gettextrs::gettext;
 use gtk::{gdk, gio, glib};
+use jsonlens_core::{format_bytes, format_duration};
 
-use crate::raw_view::RawView;
-use crate::tree_view::JsonTreeView;
+use crate::document_tab::{DocState, DocumentTab, TabCallbacks};
 
 mod imp {
     use super::*;
@@ -22,18 +22,15 @@ mod imp {
         #[template_child]
         pub title_stack: TemplateChild<gtk::Stack>,
         #[template_child]
-        pub window_title: TemplateChild<adw::WindowTitle>,
+        pub view_switcher: TemplateChild<adw::ViewSwitcher>,
         #[template_child]
-        pub content_stack: TemplateChild<gtk::Stack>,
+        pub tab_view: TemplateChild<adw::TabView>,
         #[template_child]
-        pub view_stack: TemplateChild<adw::ViewStack>,
+        pub status_label: TemplateChild<gtk::Label>,
         #[template_child]
-        pub tree_container: TemplateChild<gtk::Box>,
-        #[template_child]
-        pub raw_container: TemplateChild<gtk::Box>,
+        pub stats_label: TemplateChild<gtk::Label>,
 
-        pub raw_view: RefCell<Option<RawView>>,
-        pub tree_view: RefCell<Option<JsonTreeView>>,
+        pub tabs: RefCell<Vec<(adw::TabPage, Rc<DocumentTab>)>>,
     }
 
     #[glib::object_subclass]
@@ -56,85 +53,13 @@ mod imp {
             self.parent_constructed();
 
             let obj = self.obj();
-            let raw_view = RawView::new();
-            self.raw_container.append(raw_view.widget());
-
-            let on_toast = {
-                let obj_weak = obj.downgrade();
-                Rc::new(move |msg: &str| {
-                    if let Some(window) = obj_weak.upgrade() {
-                        window.show_toast(msg);
-                    }
-                })
-            };
-
-            let on_switch_raw = {
-                let obj_weak = obj.downgrade();
-                Rc::new(move || {
-                    if let Some(window) = obj_weak.upgrade() {
-                        window.show_view("raw");
-                    }
-                })
-            };
-
-            let tree_view = JsonTreeView::new(on_toast, on_switch_raw);
-            self.tree_container.append(tree_view.widget());
-
-            // Single off-thread parse inside RawView drives both the error banner and Tree View.
-            {
-                let obj_weak = obj.downgrade();
-                raw_view.set_on_parsed(Rc::new(move |parsed| {
-                    let Some(window) = obj_weak.upgrade() else {
-                        return;
-                    };
-                    let tree_ref = window.imp().tree_view.borrow();
-                    let Some(tv) = tree_ref.as_ref() else {
-                        return;
-                    };
-                    match parsed {
-                        None => tv.clear(),
-                        Some(Ok(doc)) => tv.set_document(doc),
-                        Some(Err(err)) => tv.set_invalid(&err),
-                    }
-                }));
-            }
-
-            {
-                let obj_weak = obj.downgrade();
-                raw_view.buffer().connect_changed(move |_| {
-                    if let Some(window) = obj_weak.upgrade() {
-                        window.update_document_actions();
-                    }
-                });
-            }
-
-            // Keep win.search stateful action synced when user closes search bar via Escape/close button.
-            {
-                let obj_weak = obj.downgrade();
-                raw_view
-                    .search_bar()
-                    .connect_search_mode_enabled_notify(move |bar| {
-                        if let Some(window) = obj_weak.upgrade() {
-                            if let Some(action) = window
-                                .lookup_action("search")
-                                .and_then(|a| a.downcast::<gio::SimpleAction>().ok())
-                            {
-                                let enabled = bar.is_search_mode();
-                                if action.state().and_then(|s| s.get::<bool>()) != Some(enabled) {
-                                    action.set_state(&enabled.to_variant());
-                                }
-                            }
-                        }
-                    });
-            }
-
-            self.raw_view.replace(Some(raw_view));
-            self.tree_view.replace(Some(tree_view));
-
             obj.setup_actions();
+            obj.setup_tabs();
             obj.setup_drop_target();
             obj.setup_paste_shortcut();
-            obj.update_document_actions();
+
+            // Start with a single empty tab.
+            obj.add_new_tab();
         }
     }
 
@@ -159,6 +84,14 @@ impl JsonlensWindow {
     }
 
     fn setup_actions(&self) {
+        let new_tab_action = gio::ActionEntry::builder("new-tab")
+            .activate(move |window: &Self, _, _| {
+                window.add_new_tab();
+            })
+            .build();
+        let close_tab_action = gio::ActionEntry::builder("close-tab")
+            .activate(move |window: &Self, _, _| window.close_active_tab())
+            .build();
         let open_action = gio::ActionEntry::builder("open")
             .activate(move |window: &Self, _, _| window.prompt_open_file())
             .build();
@@ -172,13 +105,23 @@ impl JsonlensWindow {
             .activate(move |window: &Self, _, _| window.format_document(false))
             .build();
         let view_tree_action = gio::ActionEntry::builder("view-tree")
-            .activate(move |window: &Self, _, _| window.show_view("tree"))
+            .activate(move |window: &Self, _, _| {
+                if let Some(tab) = window.active_tab() {
+                    tab.show_view("tree");
+                }
+            })
             .build();
         let view_raw_action = gio::ActionEntry::builder("view-raw")
-            .activate(move |window: &Self, _, _| window.show_view("raw"))
+            .activate(move |window: &Self, _, _| {
+                if let Some(tab) = window.active_tab() {
+                    tab.show_view("raw");
+                }
+            })
             .build();
 
         self.add_action_entries([
+            new_tab_action,
+            close_tab_action,
             open_action,
             paste_action,
             format_action,
@@ -188,21 +131,59 @@ impl JsonlensWindow {
         ]);
 
         let search_action = gio::SimpleAction::new_stateful("search", None, &false.to_variant());
-        let obj_weak = self.downgrade();
-        search_action.connect_change_state(move |action, value| {
-            let Some(window) = obj_weak.upgrade() else {
-                return;
-            };
-            let active = value.and_then(|v| v.get::<bool>()).unwrap_or(false);
-            if active && window.imp().view_stack.visible_child_name().as_deref() != Some("raw") {
-                window.imp().view_stack.set_visible_child_name("raw");
-            }
-            action.set_state(&active.to_variant());
-            if let Some(raw_view) = window.imp().raw_view.borrow().as_ref() {
-                raw_view.set_search_active(active);
-            };
-        });
+        {
+            let obj_weak = self.downgrade();
+            search_action.connect_change_state(move |action, value| {
+                let Some(window) = obj_weak.upgrade() else {
+                    return;
+                };
+                let active = value.and_then(|v| v.get::<bool>()).unwrap_or(false);
+                if let Some(tab) = window.active_tab() {
+                    action.set_state(&active.to_variant());
+                    tab.set_search_active(active);
+                }
+            });
+        }
         self.add_action(&search_action);
+
+        let query_action = gio::SimpleAction::new_stateful("query", None, &false.to_variant());
+        {
+            let obj_weak = self.downgrade();
+            query_action.connect_change_state(move |action, value| {
+                let Some(window) = obj_weak.upgrade() else {
+                    return;
+                };
+                let active = value.and_then(|v| v.get::<bool>()).unwrap_or(false);
+                if let Some(tab) = window.active_tab() {
+                    action.set_state(&active.to_variant());
+                    tab.set_query_active(active);
+                }
+            });
+        }
+        self.add_action(&query_action);
+    }
+
+    fn setup_tabs(&self) {
+        let imp = self.imp();
+
+        {
+            let obj_weak = self.downgrade();
+            imp.tab_view.connect_selected_page_notify(move |_| {
+                if let Some(window) = obj_weak.upgrade() {
+                    window.sync_window_to_active_tab();
+                }
+            });
+        }
+
+        {
+            let obj_weak = self.downgrade();
+            imp.tab_view.connect_close_page(move |_, page| {
+                if let Some(window) = obj_weak.upgrade() {
+                    window.imp().tabs.borrow_mut().retain(|(p, _)| p != page);
+                }
+                glib::Propagation::Proceed
+            });
+        }
     }
 
     fn setup_drop_target(&self) {
@@ -286,33 +267,165 @@ impl JsonlensWindow {
         false
     }
 
-    fn show_view(&self, name: &str) {
-        let imp = self.imp();
-        if imp.content_stack.visible_child_name().as_deref() == Some("viewer") {
-            imp.view_stack.set_visible_child_name(name);
-            if name == "tree" {
-                if let Some(tv) = imp.tree_view.borrow().as_ref() {
-                    tv.list_view().grab_focus();
+    fn add_new_tab(&self) -> (adw::TabPage, Rc<DocumentTab>) {
+        let on_toast = {
+            let obj_weak = self.downgrade();
+            Rc::new(move |msg: &str| {
+                if let Some(window) = obj_weak.upgrade() {
+                    window.show_toast(msg);
                 }
+            })
+        };
+
+        let on_state_changed = {
+            let obj_weak = self.downgrade();
+            Rc::new(move || {
+                if let Some(window) = obj_weak.upgrade() {
+                    window.sync_window_to_active_tab();
+                }
+            })
+        };
+
+        let on_open_query_result = {
+            let obj_weak = self.downgrade();
+            Rc::new(move |title: String, json: String| {
+                if let Some(window) = obj_weak.upgrade() {
+                    let (_page, tab) = window.add_new_tab();
+                    tab.load_text(&json, Some(&title), None);
+                }
+            })
+        };
+
+        let tab = Rc::new(DocumentTab::new(TabCallbacks {
+            on_toast,
+            on_state_changed,
+            on_open_query_result,
+        }));
+        DocumentTab::bind_self(&tab);
+
+        let imp = self.imp();
+        let page = imp.tab_view.append(tab.widget());
+        page.set_title(&tab.title());
+
+        imp.tabs.borrow_mut().push((page.clone(), Rc::clone(&tab)));
+        imp.tab_view.set_selected_page(&page);
+        self.sync_window_to_active_tab();
+
+        (page, tab)
+    }
+
+    fn active_tab_entry(&self) -> Option<(adw::TabPage, Rc<DocumentTab>)> {
+        let selected = self.imp().tab_view.selected_page()?;
+        self.imp()
+            .tabs
+            .borrow()
+            .iter()
+            .find(|(page, _)| page == &selected)
+            .cloned()
+    }
+
+    fn active_tab(&self) -> Option<Rc<DocumentTab>> {
+        self.active_tab_entry().map(|(_, tab)| tab)
+    }
+
+    fn target_tab_for_open(&self) -> Rc<DocumentTab> {
+        if let Some(active) = self.active_tab() {
+            if active.is_empty() {
+                return active;
+            }
+        }
+        self.add_new_tab().1
+    }
+
+    fn close_active_tab(&self) {
+        let imp = self.imp();
+        if imp.tab_view.n_pages() <= 1 {
+            self.close();
+            return;
+        }
+        if let Some(page) = imp.tab_view.selected_page() {
+            imp.tab_view.close_page(&page);
+        }
+    }
+
+    fn sync_window_to_active_tab(&self) {
+        let imp = self.imp();
+        let Some((page, tab)) = self.active_tab_entry() else {
+            imp.view_switcher.set_stack(None::<&adw::ViewStack>);
+            imp.title_stack.set_visible_child_name("title");
+            self.set_title(Some("JsonLens"));
+            self.update_status_bar(&DocState::Empty);
+            self.update_action_states(false, false, false, false);
+            return;
+        };
+
+        let tab_title = tab.title();
+        page.set_title(&tab_title);
+        if let Some(path) = tab.file_path() {
+            page.set_tooltip(&path);
+        } else {
+            page.set_tooltip("");
+        }
+
+        let is_viewing = tab.is_viewing();
+        if is_viewing {
+            imp.view_switcher.set_stack(Some(tab.view_stack()));
+            imp.title_stack.set_visible_child_name("switcher");
+            self.set_title(Some(&format!("{tab_title} — JsonLens")));
+        } else {
+            imp.view_switcher.set_stack(None::<&adw::ViewStack>);
+            imp.title_stack.set_visible_child_name("title");
+            self.set_title(Some("JsonLens"));
+        }
+
+        self.update_status_bar(&tab.doc_state());
+        self.update_action_states(
+            is_viewing,
+            tab.has_raw_content(),
+            tab.is_search_active(),
+            tab.is_query_active(),
+        );
+    }
+
+    fn update_status_bar(&self, state: &DocState) {
+        let imp = self.imp();
+        imp.status_label.remove_css_class("status-valid");
+        imp.status_label.remove_css_class("status-invalid");
+        imp.status_label.remove_css_class("dim-label");
+
+        match state {
+            DocState::Empty => {
+                imp.status_label.set_text(&gettext("No document"));
+                imp.status_label.add_css_class("dim-label");
+                imp.stats_label.set_text("");
+            }
+            DocState::Valid(stats) => {
+                imp.status_label.set_text(&gettext("Valid JSON"));
+                imp.status_label.add_css_class("status-valid");
+                imp.stats_label.set_text(&format!(
+                    "{} · {} nodes · {} keys · {}",
+                    format_bytes(stats.byte_len),
+                    stats.node_count,
+                    stats.key_count,
+                    format_duration(stats.parse_duration),
+                ));
+            }
+            DocState::Invalid(err) => {
+                imp.status_label
+                    .set_text(&format!("{}: line {}, col {}", gettext("Invalid JSON"), err.line, err.column));
+                imp.status_label.add_css_class("status-invalid");
+                imp.stats_label.set_text("");
             }
         }
     }
 
-    fn update_document_actions(&self) {
-        let has_content = self
-            .imp()
-            .raw_view
-            .borrow()
-            .as_ref()
-            .is_some_and(|rv| !rv.is_empty());
-
-        let is_viewing = self
-            .imp()
-            .content_stack
-            .visible_child_name()
-            .as_deref()
-            == Some("viewer");
-
+    fn update_action_states(
+        &self,
+        is_viewing: bool,
+        has_content: bool,
+        search_active: bool,
+        query_active: bool,
+    ) {
         for name in ["format", "minify"] {
             if let Some(action) = self
                 .lookup_action(name)
@@ -322,12 +435,30 @@ impl JsonlensWindow {
             }
         }
 
-        for name in ["search", "view-tree", "view-raw"] {
+        for name in ["search", "query", "view-tree", "view-raw"] {
             if let Some(action) = self
                 .lookup_action(name)
                 .and_then(|a| a.downcast::<gio::SimpleAction>().ok())
             {
                 action.set_enabled(is_viewing);
+            }
+        }
+
+        if let Some(action) = self
+            .lookup_action("search")
+            .and_then(|a| a.downcast::<gio::SimpleAction>().ok())
+        {
+            if action.state().and_then(|s| s.get::<bool>()) != Some(search_active) {
+                action.set_state(&search_active.to_variant());
+            }
+        }
+
+        if let Some(action) = self
+            .lookup_action("query")
+            .and_then(|a| a.downcast::<gio::SimpleAction>().ok())
+        {
+            if action.state().and_then(|s| s.get::<bool>()) != Some(query_active) {
+                action.set_state(&query_active.to_variant());
             }
         }
     }
@@ -409,6 +540,9 @@ impl JsonlensWindow {
             .basename()
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_else(|| gettext("Untitled"));
+        let file_path = file
+            .path()
+            .map(|p| p.to_string_lossy().into_owned());
 
         let obj_weak = self.downgrade();
         file.load_contents_async(gio::Cancellable::NONE, move |result| {
@@ -419,7 +553,8 @@ impl JsonlensWindow {
             match result {
                 Ok((bytes, _)) => match std::str::from_utf8(&bytes) {
                     Ok(content) => {
-                        window.load_text(content, Some(&file_name));
+                        let tab = window.target_tab_for_open();
+                        tab.load_text(content, Some(&file_name), file_path);
                     }
                     Err(err) => {
                         window.show_toast(&format!(
@@ -437,41 +572,21 @@ impl JsonlensWindow {
     }
 
     pub fn load_text(&self, text: &str, subtitle: Option<&str>) {
-        let imp = self.imp();
-        if let Some(raw_view) = imp.raw_view.borrow().as_ref() {
-            raw_view.set_text(text);
-            raw_view.parse_now();
-        }
-        let title = match subtitle {
-            Some(name) if !name.is_empty() => {
-                imp.window_title.set_subtitle(name);
-                format!("{name} — JsonLens")
-            }
-            _ => {
-                imp.window_title.set_subtitle("");
-                "JsonLens".to_string()
-            }
-        };
-        self.set_title(Some(&title));
-        imp.title_stack.set_visible_child_name("switcher");
-        imp.content_stack.set_visible_child_name("viewer");
-        self.update_document_actions();
+        let tab = self.target_tab_for_open();
+        tab.load_text(text, subtitle, None);
     }
 
     fn format_document(&self, pretty: bool) {
-        let text = {
-            let raw_view_ref = self.imp().raw_view.borrow();
-            let Some(raw_view) = raw_view_ref.as_ref() else {
-                return;
-            };
-            raw_view.text()
+        let Some(tab) = self.active_tab() else {
+            return;
         };
-
+        let text = tab.raw_view().text();
         if text.trim().is_empty() {
             return;
         }
 
         let obj_weak = self.downgrade();
+        let tab_weak = Rc::downgrade(&tab);
         glib::spawn_future_local(async move {
             let result = gio::spawn_blocking(move || {
                 if pretty {
@@ -482,7 +597,7 @@ impl JsonlensWindow {
             })
             .await;
 
-            let Some(window) = obj_weak.upgrade() else {
+            let (Some(window), Some(tab)) = (obj_weak.upgrade(), tab_weak.upgrade()) else {
                 return;
             };
             let Ok(formatted) = result else {
@@ -491,19 +606,12 @@ impl JsonlensWindow {
 
             match formatted {
                 Ok(output) => {
-                    if let Some(raw_view) = window.imp().raw_view.borrow().as_ref() {
-                        raw_view.set_text(&output);
-                        raw_view.parse_now();
-                    }
+                    tab.raw_view().set_text(&output);
+                    tab.raw_view().parse_now();
                 }
                 Err(err) => {
                     let message = format!("{}: {}", gettext("Invalid JSON"), err);
-                    if let Some(raw_view) = window.imp().raw_view.borrow().as_ref() {
-                        raw_view.show_error(err.clone());
-                    }
-                    if let Some(tree_view) = window.imp().tree_view.borrow().as_ref() {
-                        tree_view.set_invalid(&err);
-                    }
+                    tab.set_error(err);
                     window.show_toast(&message);
                 }
             }

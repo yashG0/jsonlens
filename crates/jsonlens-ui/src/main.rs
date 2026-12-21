@@ -1,5 +1,6 @@
 mod app;
 mod config;
+mod document_tab;
 mod raw_view;
 mod tree_view;
 mod window;

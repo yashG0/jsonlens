@@ -145,15 +145,15 @@ To handle multi-megabyte JSON files smoothly:
 
 ### Phase 4 — `v0.4.0`: Filtering, Multi-Tab & Performance
 **Goal:** Power-user workflows and rock-solid performance metrics.
-- [ ] Implement JSONPath query evaluation in `jsonlens-core::query`.
-- [ ] Add a collapsible query bar / drawer (using `adw::OverlaySplitView` or bottom revealer) to filter the active JSON document live.
-- [ ] Add multi-document support using `adw::TabView` + `adw::TabBar` (`Ctrl+T`, `Ctrl+W`).
-- [ ] Add a subtle bottom status bar displaying:
+- [x] Implement JSONPath query evaluation in `jsonlens-core::query`.
+- [x] Add a collapsible query bar / drawer (using `adw::OverlaySplitView` or bottom revealer) to filter the active JSON document live.
+- [x] Add multi-document support using `adw::TabView` + `adw::TabBar` (`Ctrl+T`, `Ctrl+W`).
+- [x] Add a subtle bottom status bar displaying:
   - File size (human-readable bytes/KB/MB)
   - Total node/key count
   - Parse duration (`std::time::Instant`)
-- [ ] Write unit tests in `jsonlens-core` covering valid JSON, malformed JSON error spans, key-order preservation, and JSONPath queries.
-- [ ] Add benchmarks/tests against large and deeply nested JSON fixtures.
+- [x] Write unit tests in `jsonlens-core` covering valid JSON, malformed JSON error spans, key-order preservation, and JSONPath queries.
+- [x] Add benchmarks/tests against large and deeply nested JSON fixtures.
 
 **Definition of Done:** Users can open multiple JSON files in tabs, run live JSONPath queries, and inspect parse/size stats with full unit test coverage in `jsonlens-core`.
 
