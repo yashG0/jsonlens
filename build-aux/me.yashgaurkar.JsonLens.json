@@ -1,30 +1,29 @@
 {
-    "id" : "me.yashgaurkar.JsonLens",
-    "runtime" : "org.gnome.Platform",
-    "runtime-version" : "master",
-    "sdk" : "org.gnome.Sdk",
-    "sdk-extensions" : [
+    "id": "me.yashgaurkar.JsonLens",
+    "runtime": "org.gnome.Platform",
+    "runtime-version": "51",
+    "sdk": "org.gnome.Sdk",
+    "sdk-extensions": [
         "org.freedesktop.Sdk.Extension.rust-stable"
     ],
-    "command" : "jsonlens",
-    "finish-args" : [
-        "--share=network",
+    "command": "jsonlens",
+    "finish-args": [
         "--share=ipc",
         "--socket=fallback-x11",
-        "--device=dri",
-        "--socket=wayland"
+        "--socket=wayland",
+        "--device=dri"
     ],
-    "build-options" : {
-        "append-path" : "/usr/lib/sdk/rust-stable/bin",
-        "build-args" : [
+    "build-options": {
+        "append-path": "/usr/lib/sdk/rust-stable/bin",
+        "build-args": [
             "--share=network"
         ],
-        "env" : {
-            "RUST_BACKTRACE" : "1",
-            "RUST_LOG" : "jsonlens=debug"
+        "env": {
+            "RUST_BACKTRACE": "1",
+            "RUST_LOG": "jsonlens=info"
         }
     },
-    "cleanup" : [
+    "cleanup": [
         "/include",
         "/lib/pkgconfig",
         "/man",
@@ -35,15 +34,18 @@
         "*.la",
         "*.a"
     ],
-    "modules" : [
+    "modules": [
         {
-            "name" : "jsonlens",
-            "builddir" : true,
-            "buildsystem" : "meson",
-            "sources" : [
+            "name": "jsonlens",
+            "builddir": true,
+            "buildsystem": "meson",
+            "config-opts": [
+                "--buildtype=release"
+            ],
+            "sources": [
                 {
-                    "type" : "git",
-                    "url" : "file:///home/yash/Projects"
+                    "type": "dir",
+                    "path": ".."
                 }
             ]
         }

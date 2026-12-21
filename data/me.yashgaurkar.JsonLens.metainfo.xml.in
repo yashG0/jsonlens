@@ -5,69 +5,72 @@
   <project_license>GPL-3.0-or-later</project_license>
 
   <name>JsonLens</name>
-  <summary>Keep the summary shorter, between 10 and 35 characters</summary>
+  <summary>Fast native JSON viewer and inspector</summary>
   <description>
-    <p>No description</p>
+    <p>
+      JsonLens is a fast, native GNOME application for viewing, validating,
+      formatting, and exploring JSON documents built with Rust, GTK4,
+      Libadwaita, and GtkSourceView 5.
+    </p>
+    <ul>
+      <li>Off-thread parsing and validation with exact line and column error jumping</li>
+      <li>Lazy collapsible Tree View with semantic type colors and one-click JSONPath copying</li>
+      <li>Syntax-highlighted Raw View with regex search, formatting, and minifying</li>
+      <li>Live JSONPath query filtering drawer and multi-tab document support</li>
+      <li>Drag-and-drop, clipboard paste, CLI file arguments, and stdin piping</li>
+      <li>Automatic light and dark Adwaita theme switching</li>
+    </ul>
   </description>
 
-  <developer id="tld.vendor">
-    <name>Developer name</name>
+  <developer id="me.yashgaurkar">
+    <name>Yash Gaurkar</name>
   </developer>
 
-  <!-- Required: Should be a link to the upstream homepage for the component -->
-  <url type="homepage">https://example.org/</url>
-  <!-- Recommended: It is highly recommended for open-source projects to display the source code repository -->
-  <url type="vcs-browser">https://example.org/repository</url>
-  <!-- Should point to the software's bug tracking system, for users to report new bugs -->
-  <url type="bugtracker">https://example.org/issues</url>
-  <!-- Should link a FAQ page for this software, to answer some of the most-asked questions in detail -->
-  <!-- URLs of this type should point to a webpage where users can submit or modify translations of the upstream project -->
-  <url type="translate">https://example.org/translate</url>
-  <url type="faq">https://example.org/faq</url>
-  <!-- Should provide a web link to an online user's reference, a software manual or help page -->
-  <url type="help">https://example.org/help</url>
-  <!-- URLs of this type should point to a webpage showing information on how to donate to the described software project -->
-  <url type="donation">https://example.org/donate</url>
-  <!-- This could for example be an HTTPS URL to an online form or a page describing how to contact the developer -->
-  <url type="contact">https://example.org/contact</url>
-  <!-- URLs of this type should point to a webpage showing information on how to contribute to the described software project -->
-  <url type="contribute">https://example.org/contribute</url>
+  <url type="homepage">https://github.com/yashG0/jsonlens</url>
+  <url type="vcs-browser">https://github.com/yashG0/jsonlens</url>
+  <url type="bugtracker">https://github.com/yashG0/jsonlens/issues</url>
 
   <translation type="gettext">jsonlens</translation>
-  <!-- All graphical applications having a desktop file must have this tag in the MetaInfo.
-     If this is present, appstreamcli compose will pull icons, keywords and categories from the desktop file. -->
   <launchable type="desktop-id">me.yashgaurkar.JsonLens.desktop</launchable>
-  <!-- Use the OARS website (https://hughsie.github.io/oars/generate.html) to generate these and make sure to use oars-1.1 -->
   <content_rating type="oars-1.1" />
 
-  <!-- Applications should set a brand color in both light and dark variants like so -->
   <branding>
-    <color type="primary" scheme_preference="light">#ff00ff</color>
-    <color type="primary" scheme_preference="dark">#993d3d</color>
+    <color type="primary" scheme_preference="light">#3584e4</color>
+    <color type="primary" scheme_preference="dark">#1c71d8</color>
   </branding>
 
-  <screenshots>
-    <screenshot type="default">
-      <image>https://example.org/example1.png</image>
-      <caption>A caption</caption>
-    </screenshot>
-    <screenshot>
-      <image>https://example.org/example2.png</image>
-      <caption>A caption</caption>
-    </screenshot>
-  </screenshots>
-
   <releases>
-    <release version="1.0.1" date="2024-01-18">
-      <url type="details">https://example.org/changelog.html#version_1.0.1</url>
+    <release version="1.0.0" date="2026-12-21">
       <description translate="no">
-        <p>Release description</p>
+        <p>First stable release of JsonLens.</p>
         <ul>
-          <li>List of changes</li>
-          <li>List of changes</li>
+          <li>Native GTK4 and Libadwaita interface with automatic light/dark theming</li>
+          <li>Lazy Tree View with context menu copy actions and JSONPath copying</li>
+          <li>Syntax-highlighted Raw View with regex search and format/minify tools</li>
+          <li>Off-thread validation with jump-to-error banner and document stats bar</li>
+          <li>Live JSONPath query bar, multi-tab support, clipboard paste, and stdin piping</li>
         </ul>
       </description>
     </release>
+    <release version="0.4.0" date="2026-12-21">
+      <description translate="no">
+        <p>Added JSONPath filtering drawer, multi-tab support, stats bar, and performance tests.</p>
+      </description>
+    </release>
+    <release version="0.3.0" date="2026-12-21">
+      <description translate="no">
+        <p>Added lazy Tree View, ViewSwitcher, semantic JSON styling, and context menu actions.</p>
+      </description>
+    </release>
+    <release version="0.2.0" date="2026-12-21">
+      <description translate="no">
+        <p>Added off-thread validation, error banner with jump-to-error, search bar, clipboard paste, and stdin piping.</p>
+      </description>
+    </release>
+    <release version="0.1.0" date="2026-12-21">
+      <description translate="no">
+        <p>Initial foundation with syntax-highlighted raw JSON viewer, formatting, and minifying.</p>
+      </description>
+    </release>
   </releases>
-
 </component>

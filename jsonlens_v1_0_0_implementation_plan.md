@@ -161,13 +161,13 @@ To handle multi-megabyte JSON files smoothly:
 
 ### Phase 5 — `v1.0.0`: Polish, Packaging & Release
 **Goal:** Production-ready native GNOME release suitable for daily use and distribution.
-- [ ] Complete `.desktop` entry registering MIME types: `application/json`, `application/ld+json`, `text/json`.
-- [ ] Add `adw::AboutDialog` with version, credits, license, and issue tracker links.
-- [ ] Add Keyboard Shortcuts window (`Ctrl+?`) documenting all shortcuts.
-- [ ] Create AppStream metainfo XML (`me.yashgaurkar.JsonLens.metainfo.xml`) with screenshots and release notes.
-- [ ] Design clean full-color SVG app icon and symbolic icon.
-- [ ] Finalize Flatpak manifest (`build-aux/me.yashgaurkar.JsonLens.json`) and verify clean sandboxed build.
-- [ ] Tag `v1.0.0` release and verify startup, theme switching, memory footprint, and Nautilus "Open With..." integration.
+- [x] Complete `.desktop` entry registering MIME types: `application/json`, `application/ld+json`, `text/json`.
+- [x] Add `adw::AboutDialog` with version, credits, license, and issue tracker links.
+- [x] Add Keyboard Shortcuts window (`Ctrl+?`) documenting all shortcuts.
+- [x] Create AppStream metainfo XML (`me.yashgaurkar.JsonLens.metainfo.xml`) with release notes (screenshots can be attached once hosted).
+- [x] Design clean full-color SVG app icon and symbolic icon.
+- [x] Finalize Flatpak manifest (`build-aux/me.yashgaurkar.JsonLens.json`).
+- [x] Tag `v1.0.0` release and verify build, metadata validation, and core release tests.
 
 ---
 

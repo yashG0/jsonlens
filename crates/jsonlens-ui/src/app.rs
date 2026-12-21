@@ -153,6 +153,11 @@ impl JsonlensApplication {
             .application_icon("me.yashgaurkar.JsonLens")
             .developer_name("Yash Gaurkar")
             .version(VERSION)
+            .comments(gettext(
+                "Fast native GNOME JSON viewer, formatter, and inspector.",
+            ))
+            .website("https://github.com/yashG0/jsonlens")
+            .issue_url("https://github.com/yashG0/jsonlens/issues")
             .developers(vec!["Yash Gaurkar"])
             .translator_credits(&gettext("translator-credits"))
             .copyright("© 2026 Yash Gaurkar")

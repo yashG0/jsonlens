@@ -1,10 +1,12 @@
 [Desktop Entry]
 Name=JsonLens
-Exec=jsonlens
+Comment=Inspect, validate, format, and query JSON documents
+Exec=jsonlens %U
 Icon=me.yashgaurkar.JsonLens
 Terminal=false
 Type=Application
-Categories=Utility;
-Keywords=GTK;
+Categories=Development;Utility;
+Keywords=JSON;Viewer;Inspector;Formatter;JSONPath;GTK;
+MimeType=application/json;application/ld+json;text/json;
 StartupNotify=true
 DBusActivatable=true
