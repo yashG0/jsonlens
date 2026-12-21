@@ -54,7 +54,7 @@ mod node_imp {
 }
 
 glib::wrapper! {
-    /// Lightweight GObject representing a single JSON node backed by a shared `Rc<JsonValue>`.
+    /// Lightweight GObject representing a single JSON node backed by a shared `Arc<JsonValue>`.
     pub struct JsonNodeObject(ObjectSubclass<node_imp::JsonNodeObject>);
 }
 
@@ -91,13 +91,17 @@ impl JsonNodeObject {
             .unwrap_or_default()
     }
 
-    pub fn copy_key_text(&self) -> String {
+    pub fn breadcrumb_label(&self) -> String {
         self.imp()
             .data
             .borrow()
             .as_ref()
             .map(|d| d.raw_key.clone().unwrap_or_else(|| d.key_display.clone()))
-            .unwrap_or_default()
+            .unwrap_or_else(|| "$".to_string())
+    }
+
+    pub fn copy_key_text(&self) -> String {
+        self.breadcrumb_label()
     }
 
     pub fn is_index(&self) -> bool {
@@ -215,24 +219,43 @@ impl JsonNodeObject {
 
 type ToastCallback = Rc<dyn Fn(&str)>;
 
-/// Lazy, collapsible JSON tree view backed by `GtkTreeListModel` + `GtkListView`.
+/// Lazy, collapsible JSON tree view backed by `GtkTreeListModel` + `GtkListView` with breadcrumbs.
 pub struct JsonTreeView {
     stack: gtk::Stack,
     root_store: gio::ListStore,
     tree_model: gtk::TreeListModel,
+    selection: gtk::SingleSelection,
     list_view: gtk::ListView,
+    breadcrumb_box: Option<gtk::Box>,
     invalid_page: adw::StatusPage,
     popover: gtk::PopoverMenu,
 }
 
 impl JsonTreeView {
     pub fn new(on_toast: ToastCallback, on_switch_raw: Rc<dyn Fn()>) -> Self {
+        Self::new_with_options(on_toast, on_switch_raw, true)
+    }
+
+    pub fn new_compact(on_toast: ToastCallback) -> Self {
+        Self::new_with_options(on_toast, Rc::new(|| {}), false)
+    }
+
+    fn new_with_options(
+        on_toast: ToastCallback,
+        on_switch_raw: Rc<dyn Fn()>,
+        show_breadcrumb: bool,
+    ) -> Self {
         let root_store = gio::ListStore::new::<JsonNodeObject>();
         let tree_model = gtk::TreeListModel::new(root_store.clone(), false, false, |item| {
             item.downcast_ref::<JsonNodeObject>()
                 .and_then(JsonNodeObject::build_children_model)
         });
-        let selection = gtk::SingleSelection::new(Some(tree_model.clone()));
+        // Disable autoselect so the root row doesn't render with a heavy accent selection tint on load.
+        let selection = gtk::SingleSelection::builder()
+            .model(&tree_model)
+            .autoselect(false)
+            .can_unselect(true)
+            .build();
 
         let context_row: Rc<RefCell<Option<gtk::TreeListRow>>> = Rc::new(RefCell::new(None));
 
@@ -246,6 +269,8 @@ impl JsonTreeView {
             .model(&selection)
             .factory(&factory)
             .single_click_activate(false)
+            .vexpand(true)
+            .hexpand(true)
             .css_classes(["json-tree-list"])
             .build();
 
@@ -456,6 +481,49 @@ impl JsonTreeView {
             .child(&list_view)
             .build();
 
+        let tree_container = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .hexpand(true)
+            .vexpand(true)
+            .build();
+
+        let breadcrumb_box = if show_breadcrumb {
+            let bc_box = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(2)
+                .valign(gtk::Align::Center)
+                .build();
+
+            let bc_scroll = gtk::ScrolledWindow::builder()
+                .vscrollbar_policy(gtk::PolicyType::Never)
+                .hscrollbar_policy(gtk::PolicyType::Automatic)
+                .hexpand(true)
+                .css_classes(["breadcrumb-strip"])
+                .child(&bc_box)
+                .build();
+
+            tree_container.append(&bc_scroll);
+
+            let bc_weak = bc_box.downgrade();
+            let list_view_weak = list_view.downgrade();
+            let selection_clone = selection.clone();
+            selection.connect_selected_item_notify(move |sel| {
+                let (Some(bc), Some(lv)) = (bc_weak.upgrade(), list_view_weak.upgrade()) else {
+                    return;
+                };
+                let row = sel
+                    .selected_item()
+                    .and_then(|item| item.downcast::<gtk::TreeListRow>().ok());
+                Self::rebuild_breadcrumbs(&bc, row.as_ref(), &selection_clone, &lv);
+            });
+
+            Some(bc_box)
+        } else {
+            None
+        };
+
+        tree_container.append(&scrolled_window);
+
         let switch_button = gtk::Button::builder()
             .label(gettext("Open Raw View"))
             .halign(gtk::Align::Center)
@@ -475,7 +543,7 @@ impl JsonTreeView {
             .hexpand(true)
             .vexpand(true)
             .build();
-        stack.add_named(&scrolled_window, Some("tree"));
+        stack.add_named(&tree_container, Some("tree"));
         stack.add_named(&invalid_page, Some("invalid"));
         stack.set_visible_child_name("tree");
 
@@ -483,9 +551,73 @@ impl JsonTreeView {
             stack,
             root_store,
             tree_model,
+            selection,
             list_view,
+            breadcrumb_box,
             invalid_page,
             popover,
+        }
+    }
+
+    fn rebuild_breadcrumbs(
+        container: &gtk::Box,
+        selected_row: Option<&gtk::TreeListRow>,
+        selection: &gtk::SingleSelection,
+        list_view: &gtk::ListView,
+    ) {
+        while let Some(child) = container.first_child() {
+            container.remove(&child);
+        }
+
+        let Some(row) = selected_row else {
+            let root_label = gtk::Label::builder()
+                .label("$")
+                .css_classes(["dim-label", "breadcrumb-btn"])
+                .build();
+            container.append(&root_label);
+            return;
+        };
+
+        let mut chain = Vec::new();
+        let mut cursor = Some(row.clone());
+        while let Some(current) = cursor {
+            if let Some(node) = current
+                .item()
+                .and_then(|item| item.downcast::<JsonNodeObject>().ok())
+            {
+                chain.push((node.breadcrumb_label(), current.position()));
+            }
+            cursor = current.parent();
+        }
+        chain.reverse();
+
+        let last_idx = chain.len().saturating_sub(1);
+        for (idx, (label, pos)) in chain.into_iter().enumerate() {
+            if idx > 0 {
+                let sep = gtk::Label::builder()
+                    .label("›")
+                    .css_classes(["breadcrumb-sep"])
+                    .build();
+                container.append(&sep);
+            }
+
+            let btn = gtk::Button::builder()
+                .label(&label)
+                .css_classes(["flat", "breadcrumb-btn"])
+                .build();
+            if idx == last_idx {
+                btn.add_css_class("heading");
+            }
+
+            let selection_clone = selection.clone();
+            let list_view_weak = list_view.downgrade();
+            btn.connect_clicked(move |_| {
+                selection_clone.set_selected(pos);
+                if let Some(lv) = list_view_weak.upgrade() {
+                    lv.scroll_to(pos, gtk::ListScrollFlags::FOCUS, None);
+                }
+            });
+            container.append(&btn);
         }
     }
 
@@ -495,7 +627,7 @@ impl JsonTreeView {
         let copy_section = gio::Menu::new();
         copy_section.append(Some(&gettext("Copy Key")), Some("tree.copy-key"));
         copy_section.append(Some(&gettext("Copy Value")), Some("tree.copy-value"));
-        copy_section.append(Some(&gettext("Copy JSONPath")), Some("tree.copy-path"));
+        copy_section.append(Some(&gettext("Copy Path")), Some("tree.copy-path"));
         menu.append_section(None, &copy_section);
 
         let tree_section = gio::Menu::new();
@@ -603,7 +735,7 @@ impl JsonTreeView {
         &self.list_view
     }
 
-    /// Replaces the tree document lazily, expanding only the root level.
+    /// Replaces the tree document lazily, expanding only the root level with no heavy tint.
     pub fn set_document(&self, doc: Arc<JsonValue>) {
         let root_node = JsonNodeObject::new_root(doc);
         let existing = self.root_store.n_items();
@@ -615,11 +747,19 @@ impl JsonTreeView {
             }
         }
 
+        self.selection.set_selected(gtk::INVALID_LIST_POSITION);
+        if let Some(ref bc) = self.breadcrumb_box {
+            Self::rebuild_breadcrumbs(bc, None, &self.selection, &self.list_view);
+        }
         self.stack.set_visible_child_name("tree");
     }
 
     pub fn clear(&self) {
         self.root_store.remove_all();
+        self.selection.set_selected(gtk::INVALID_LIST_POSITION);
+        if let Some(ref bc) = self.breadcrumb_box {
+            Self::rebuild_breadcrumbs(bc, None, &self.selection, &self.list_view);
+        }
         self.stack.set_visible_child_name("tree");
     }
 

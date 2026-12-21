@@ -1,12 +1,16 @@
+/* Drag-and-drop hover overlay */
 .drop-active {
-    background-color: alpha(@accent_bg_color, 0.08);
-    box-shadow: inset 0 0 0 2px alpha(@accent_color, 0.65);
+    background-color: alpha(@accent_bg_color, 0.06);
+    outline: 2px dashed alpha(@accent_color, 0.75);
+    outline-offset: -8px;
 }
 
+/* Raw editor */
 .json-editor {
     font-size: 11pt;
 }
 
+/* Search bar */
 .search-match-count {
     min-width: 58px;
     font-size: 0.9em;
@@ -20,18 +24,33 @@
     padding-right: 6px;
 }
 
+/* Tree View surface */
 .json-tree-list {
     font-family: monospace;
     font-size: 10.5pt;
     padding: 4px 0;
+    background-color: @view_bg_color;
 }
 
-.json-tree-list row {
-    padding: 1px 8px;
+.json-tree-list > row {
+    margin: 0 6px;
+    padding: 2px 8px;
+    border-radius: 6px;
 }
 
+.json-tree-list > row:hover:not(:selected) {
+    background-color: alpha(@window_fg_color, 0.05);
+}
+
+.json-tree-list > row:selected {
+    background-color: alpha(@accent_bg_color, 0.16);
+    color: @window_fg_color;
+}
+
+/* Light theme semantic JSON tokens */
 .json-key {
-    font-weight: 600;
+    color: @window_fg_color;
+    font-weight: 500;
 }
 
 .json-key-index {
@@ -41,19 +60,19 @@
 
 .json-object,
 .json-array {
-    opacity: 0.62;
+    opacity: 0.6;
 }
 
 .json-string {
-    color: @success_color;
+    color: #1b8553;
 }
 
 .json-number {
-    color: @accent_color;
+    color: #613583;
 }
 
 .json-bool {
-    color: @warning_color;
+    color: #9a6a00;
     font-weight: 600;
 }
 
@@ -62,14 +81,49 @@
     font-style: italic;
 }
 
+/* Dark theme semantic JSON tokens (WCAG AA contrast on dark Adwaita) */
+window.dark .json-string {
+    color: #2ec27e;
+}
+
+window.dark .json-number {
+    color: #c084fc;
+}
+
+window.dark .json-bool {
+    color: #e5a50a;
+}
+
+/* Breadcrumb strip */
+.breadcrumb-strip {
+    padding: 2px 8px;
+    border-bottom: 1px solid alpha(@borders, 0.45);
+    background-color: @view_bg_color;
+    min-height: 28px;
+}
+
+.breadcrumb-btn {
+    padding: 1px 6px;
+    min-height: 22px;
+    font-family: monospace;
+    font-size: 0.88em;
+    border-radius: 4px;
+}
+
+.breadcrumb-sep {
+    opacity: 0.45;
+    font-size: 0.85em;
+}
+
+/* Collapsible JSONPath query drawer */
 .query-drawer {
-    border-top: 1px solid @borders;
+    border-top: 1px solid alpha(@borders, 0.5);
     background-color: @view_bg_color;
 }
 
 .query-bar {
     padding: 6px 10px;
-    border-bottom: 1px solid alpha(@borders, 0.6);
+    border-bottom: 1px solid alpha(@borders, 0.45);
 }
 
 .query-entry {
@@ -80,16 +134,22 @@
     color: @error_color;
 }
 
+/* Flat hairline status strip */
 .status-bar {
-    padding: 4px 12px;
-    border-top: 1px solid @borders;
-    background-color: @headerbar_bg_color;
+    padding: 3px 12px;
+    border-top: 1px solid alpha(@borders, 0.45);
+    background-color: transparent;
     font-size: 0.85em;
+    font-variant-numeric: tabular-nums;
 }
 
 .status-valid {
-    color: @success_color;
-    font-weight: 600;
+    color: #1b8553;
+    font-weight: 500;
+}
+
+window.dark .status-valid {
+    color: #2ec27e;
 }
 
 .status-invalid {

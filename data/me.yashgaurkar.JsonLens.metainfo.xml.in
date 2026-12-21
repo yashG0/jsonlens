@@ -40,6 +40,19 @@
   </branding>
 
   <releases>
+    <release version="1.1.0" date="2026-12-21">
+      <description translate="no">
+        <p>Native GNOME UI/UX polish release.</p>
+        <ul>
+          <li>Flush AdwTabBar, refined header bar grouping, and modified-tab indicator</li>
+          <li>Theme-aware Light and Dark semantic JSON colors and neutral Tree View root row</li>
+          <li>Interactive breadcrumb strip for nested Tree View navigation</li>
+          <li>Responsive AdwBreakpoint for narrow/half-screen tiled windows</li>
+          <li>Save As, Reload from Disk, Copy Full Document, and right-margin guide at column 100</li>
+          <li>Replaced non-standard symbolic icon name with Adwaita find-location-symbolic</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.0.0" date="2026-12-21">
       <description translate="no">
         <p>First stable release of JsonLens.</p>

@@ -116,6 +116,8 @@ impl JsonlensApplication {
         self.set_accels_for_action("win.new-tab", &["<Control>t"]);
         self.set_accels_for_action("win.close-tab", &["<Control>w"]);
         self.set_accels_for_action("win.open", &["<Control>o"]);
+        self.set_accels_for_action("win.save-as", &["<Control><Shift>s"]);
+        self.set_accels_for_action("win.reload", &["<Control>r"]);
         self.set_accels_for_action("win.search", &["<Control>f"]);
         self.set_accels_for_action("win.query", &["<Control>l"]);
         self.set_accels_for_action("win.format", &["<Control><Shift>f"]);

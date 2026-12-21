@@ -45,6 +45,8 @@ pub struct DocumentTab {
     pending_query_timeout: Rc<RefCell<Option<glib::SourceId>>>,
     title: RefCell<String>,
     file_path: RefCell<Option<String>>,
+    is_modified: Cell<bool>,
+    suppress_modified: Cell<bool>,
     on_state_changed: Rc<dyn Fn()>,
     on_toast: Rc<dyn Fn(&str)>,
 }
@@ -122,7 +124,7 @@ impl DocumentTab {
             .build();
         query_entry.set_icon_from_icon_name(
             gtk::EntryIconPosition::Primary,
-            Some("funnel-symbolic"),
+            Some("find-location-symbolic"),
         );
 
         let query_status_label = gtk::Label::builder()
@@ -161,10 +163,7 @@ impl DocumentTab {
         query_bar.append(&open_result_btn);
         query_bar.append(&close_query_btn);
 
-        let query_tree_view = {
-            let noop = Rc::new(|| {});
-            JsonTreeView::new(Rc::clone(&on_toast), noop)
-        };
+        let query_tree_view = JsonTreeView::new_compact(Rc::clone(&on_toast));
         query_tree_view.widget().set_height_request(190);
 
         let drawer_box = gtk::Box::builder()
@@ -212,6 +211,8 @@ impl DocumentTab {
             pending_query_timeout,
             title: RefCell::new(gettext("Untitled")),
             file_path: RefCell::new(None),
+            is_modified: Cell::new(false),
+            suppress_modified: Cell::new(false),
             on_state_changed,
             on_toast,
         };
@@ -327,6 +328,9 @@ impl DocumentTab {
         let tab_weak = Rc::downgrade(self_rc);
         self_rc.raw_view.buffer().connect_changed(move |_| {
             if let Some(tab) = tab_weak.upgrade() {
+                if !tab.suppress_modified.get() && tab.is_viewing() {
+                    tab.is_modified.set(true);
+                }
                 (tab.on_state_changed)();
             }
         });
@@ -505,6 +509,25 @@ impl DocumentTab {
         self.file_path.borrow().clone()
     }
 
+    pub fn is_modified(&self) -> bool {
+        self.is_modified.get()
+    }
+
+    pub fn raw_text(&self) -> String {
+        self.raw_view.text()
+    }
+
+    pub fn mark_saved(&self, title: Option<&str>, file_path: Option<String>) {
+        if let Some(name) = title.filter(|t| !t.is_empty()) {
+            self.title.replace(name.to_owned());
+        }
+        if file_path.is_some() {
+            self.file_path.replace(file_path);
+        }
+        self.is_modified.set(false);
+        (self.on_state_changed)();
+    }
+
     pub fn is_empty(&self) -> bool {
         self.content_stack.visible_child_name().as_deref() == Some("empty")
     }
@@ -550,7 +573,10 @@ impl DocumentTab {
     }
 
     pub fn load_text(&self, text: &str, title: Option<&str>, file_path: Option<String>) {
+        self.suppress_modified.set(true);
         self.raw_view.set_text(text);
+        self.suppress_modified.set(false);
+        self.is_modified.set(false);
         self.raw_view.parse_now();
         let display_title = title
             .filter(|t| !t.is_empty())

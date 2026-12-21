@@ -57,6 +57,8 @@ impl RawView {
         view.set_insert_spaces_instead_of_tabs(true);
         view.set_auto_indent(true);
         view.set_highlight_current_line(true);
+        view.set_show_right_margin(true);
+        view.set_right_margin_position(100);
         view.set_wrap_mode(gtk::WrapMode::None);
         view.set_top_margin(8);
         view.set_bottom_margin(8);

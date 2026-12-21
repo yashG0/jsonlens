@@ -53,6 +53,7 @@ mod imp {
             self.parent_constructed();
 
             let obj = self.obj();
+            obj.setup_theme_class();
             obj.setup_actions();
             obj.setup_tabs();
             obj.setup_drop_target();
@@ -83,6 +84,26 @@ impl JsonlensWindow {
             .build()
     }
 
+    fn setup_theme_class(&self) {
+        let style_manager = adw::StyleManager::default();
+        self.apply_dark_class(style_manager.is_dark());
+
+        let obj_weak = self.downgrade();
+        style_manager.connect_dark_notify(move |manager| {
+            if let Some(window) = obj_weak.upgrade() {
+                window.apply_dark_class(manager.is_dark());
+            }
+        });
+    }
+
+    fn apply_dark_class(&self, is_dark: bool) {
+        if is_dark {
+            self.add_css_class("dark");
+        } else {
+            self.remove_css_class("dark");
+        }
+    }
+
     fn setup_actions(&self) {
         let new_tab_action = gio::ActionEntry::builder("new-tab")
             .activate(move |window: &Self, _, _| {
@@ -94,6 +115,15 @@ impl JsonlensWindow {
             .build();
         let open_action = gio::ActionEntry::builder("open")
             .activate(move |window: &Self, _, _| window.prompt_open_file())
+            .build();
+        let save_as_action = gio::ActionEntry::builder("save-as")
+            .activate(move |window: &Self, _, _| window.prompt_save_as())
+            .build();
+        let reload_action = gio::ActionEntry::builder("reload")
+            .activate(move |window: &Self, _, _| window.reload_active_tab())
+            .build();
+        let copy_doc_action = gio::ActionEntry::builder("copy-document")
+            .activate(move |window: &Self, _, _| window.copy_full_document())
             .build();
         let paste_action = gio::ActionEntry::builder("paste")
             .activate(move |window: &Self, _, _| window.paste_from_clipboard())
@@ -123,6 +153,9 @@ impl JsonlensWindow {
             new_tab_action,
             close_tab_action,
             open_action,
+            save_as_action,
+            reload_action,
+            copy_doc_action,
             paste_action,
             format_action,
             minify_action,
@@ -355,12 +388,19 @@ impl JsonlensWindow {
             imp.title_stack.set_visible_child_name("title");
             self.set_title(Some("JsonLens"));
             self.update_status_bar(&DocState::Empty);
-            self.update_action_states(false, false, false, false);
+            self.update_action_states(false, false, false, false, false);
             return;
         };
 
-        let tab_title = tab.title();
-        page.set_title(&tab_title);
+        let raw_title = tab.title();
+        let display_title = if tab.is_modified() {
+            format!("• {raw_title}")
+        } else {
+            raw_title
+        };
+        page.set_title(&display_title);
+
+        let has_file = tab.file_path().is_some();
         if let Some(path) = tab.file_path() {
             page.set_tooltip(&path);
         } else {
@@ -371,7 +411,7 @@ impl JsonlensWindow {
         if is_viewing {
             imp.view_switcher.set_stack(Some(tab.view_stack()));
             imp.title_stack.set_visible_child_name("switcher");
-            self.set_title(Some(&format!("{tab_title} — JsonLens")));
+            self.set_title(Some(&format!("{display_title} — JsonLens")));
         } else {
             imp.view_switcher.set_stack(None::<&adw::ViewStack>);
             imp.title_stack.set_visible_child_name("title");
@@ -382,6 +422,7 @@ impl JsonlensWindow {
         self.update_action_states(
             is_viewing,
             tab.has_raw_content(),
+            has_file,
             tab.is_search_active(),
             tab.is_query_active(),
         );
@@ -411,8 +452,12 @@ impl JsonlensWindow {
                 ));
             }
             DocState::Invalid(err) => {
-                imp.status_label
-                    .set_text(&format!("{}: line {}, col {}", gettext("Invalid JSON"), err.line, err.column));
+                imp.status_label.set_text(&format!(
+                    "{}: line {}, col {}",
+                    gettext("Invalid JSON"),
+                    err.line,
+                    err.column
+                ));
                 imp.status_label.add_css_class("status-invalid");
                 imp.stats_label.set_text("");
             }
@@ -423,16 +468,24 @@ impl JsonlensWindow {
         &self,
         is_viewing: bool,
         has_content: bool,
+        has_file: bool,
         search_active: bool,
         query_active: bool,
     ) {
-        for name in ["format", "minify"] {
+        for name in ["format", "minify", "save-as", "copy-document"] {
             if let Some(action) = self
                 .lookup_action(name)
                 .and_then(|a| a.downcast::<gio::SimpleAction>().ok())
             {
                 action.set_enabled(has_content);
             }
+        }
+
+        if let Some(action) = self
+            .lookup_action("reload")
+            .and_then(|a| a.downcast::<gio::SimpleAction>().ok())
+        {
+            action.set_enabled(has_file);
         }
 
         for name in ["search", "query", "view-tree", "view-raw"] {
@@ -466,6 +519,132 @@ impl JsonlensWindow {
     fn show_toast(&self, message: &str) {
         let toast = adw::Toast::builder().title(message).timeout(4).build();
         self.imp().toast_overlay.add_toast(toast);
+    }
+
+    fn copy_full_document(&self) {
+        let Some(tab) = self.active_tab() else {
+            return;
+        };
+        let text = tab.raw_text();
+        if text.is_empty() {
+            return;
+        }
+        self.clipboard().set_text(&text);
+        self.show_toast(&gettext("Copied full document"));
+    }
+
+    fn reload_active_tab(&self) {
+        let Some(tab) = self.active_tab() else {
+            return;
+        };
+        let Some(path) = tab.file_path() else {
+            return;
+        };
+        let file = gio::File::for_path(&path);
+        let file_name = file
+            .basename()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| gettext("Untitled"));
+
+        let obj_weak = self.downgrade();
+        let tab_weak = Rc::downgrade(&tab);
+        file.load_contents_async(gio::Cancellable::NONE, move |result| {
+            let (Some(window), Some(tab)) = (obj_weak.upgrade(), tab_weak.upgrade()) else {
+                return;
+            };
+            match result {
+                Ok((bytes, _)) => match std::str::from_utf8(&bytes) {
+                    Ok(content) => {
+                        tab.load_text(content, Some(&file_name), Some(path));
+                        window.show_toast(&gettext("Reloaded from disk"));
+                    }
+                    Err(err) => {
+                        window.show_toast(&format!(
+                            "{}: {}",
+                            gettext("File is not valid UTF-8"),
+                            err
+                        ));
+                    }
+                },
+                Err(err) => {
+                    window.show_toast(&format!("{}: {}", gettext("Failed to reload file"), err));
+                }
+            }
+        });
+    }
+
+    fn prompt_save_as(&self) {
+        let Some(tab) = self.active_tab() else {
+            return;
+        };
+        let initial_name = {
+            let t = tab.title();
+            if t.ends_with(".json") {
+                t
+            } else {
+                format!("{t}.json")
+            }
+        };
+
+        let dialog = gtk::FileDialog::builder()
+            .title(gettext("Save JSON As"))
+            .initial_name(&initial_name)
+            .modal(true)
+            .build();
+
+        let obj_weak = self.downgrade();
+        let tab_weak = Rc::downgrade(&tab);
+        dialog.save(Some(self), gio::Cancellable::NONE, move |result| {
+            let (Some(window), Some(tab)) = (obj_weak.upgrade(), tab_weak.upgrade()) else {
+                return;
+            };
+            match result {
+                Ok(file) => {
+                    let content = tab.raw_text();
+                    let bytes = glib::Bytes::from_owned(content.into_bytes());
+                    let file_name = file
+                        .basename()
+                        .map(|p| p.to_string_lossy().into_owned());
+                    let file_path = file
+                        .path()
+                        .map(|p| p.to_string_lossy().into_owned());
+
+                    let obj_weak = window.downgrade();
+                    let tab_weak = Rc::downgrade(&tab);
+                    file.replace_contents_bytes_async(
+                        &bytes,
+                        None,
+                        false,
+                        gio::FileCreateFlags::NONE,
+                        gio::Cancellable::NONE,
+                        move |save_result| {
+                            let (Some(window), Some(tab)) =
+                                (obj_weak.upgrade(), tab_weak.upgrade())
+                            else {
+                                return;
+                            };
+                            match save_result {
+                                Ok(_) => {
+                                    tab.mark_saved(file_name.as_deref(), file_path);
+                                    window.show_toast(&gettext("Saved file"));
+                                }
+                                Err(err) => {
+                                    window.show_toast(&format!(
+                                        "{}: {}",
+                                        gettext("Failed to save file"),
+                                        err
+                                    ));
+                                }
+                            }
+                        },
+                    );
+                }
+                Err(err) if err.matches(gtk::DialogError::Dismissed) => {}
+                Err(err) => {
+                    window.show_toast(&format!("{}: {}", gettext("Failed to save file"), err));
+                }
+            }
+        });
     }
 
     fn prompt_open_file(&self) {
@@ -540,9 +719,7 @@ impl JsonlensWindow {
             .basename()
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_else(|| gettext("Untitled"));
-        let file_path = file
-            .path()
-            .map(|p| p.to_string_lossy().into_owned());
+        let file_path = file.path().map(|p| p.to_string_lossy().into_owned());
 
         let obj_weak = self.downgrade();
         file.load_contents_async(gio::Cancellable::NONE, move |result| {
