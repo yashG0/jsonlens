@@ -1,0 +1,9 @@
+/target/
+/build/
+/build-dir/
+/_build/
+/cargo-home/
+crates/jsonlens-ui/src/config.rs
+*.swp
+*~
+.DS_Store

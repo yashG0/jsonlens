@@ -1,0 +1,133 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<interface>
+  <requires lib="gtk" version="4.0"/>
+  <requires lib="Adw" version="1.0"/>
+  <template class="JsonlensWindow" parent="AdwApplicationWindow">
+    <property name="title" translatable="yes">JsonLens</property>
+    <property name="default-width">960</property>
+    <property name="default-height">680</property>
+    <property name="width-request">360</property>
+    <property name="height-request">294</property>
+    <property name="content">
+      <object class="AdwToastOverlay" id="toast_overlay">
+        <property name="child">
+          <object class="AdwToolbarView" id="toolbar_view">
+            <child type="top">
+              <object class="AdwHeaderBar">
+                <child type="start">
+                  <object class="GtkButton" id="open_button">
+                    <property name="icon-name">document-open-symbolic</property>
+                    <property name="tooltip-text" translatable="yes">Open JSON File (Ctrl+O)</property>
+                    <property name="action-name">win.open</property>
+                  </object>
+                </child>
+                <property name="title-widget">
+                  <object class="AdwWindowTitle" id="window_title">
+                    <property name="title" translatable="yes">JsonLens</property>
+                  </object>
+                </property>
+                <child type="end">
+                  <object class="GtkMenuButton">
+                    <property name="primary">True</property>
+                    <property name="icon-name">open-menu-symbolic</property>
+                    <property name="tooltip-text" translatable="yes">Main Menu</property>
+                    <property name="menu-model">primary_menu</property>
+                  </object>
+                </child>
+                <child type="end">
+                  <object class="GtkBox">
+                    <style>
+                      <class name="linked"/>
+                    </style>
+                    <child>
+                      <object class="GtkButton" id="format_button">
+                        <property name="label" translatable="yes">Format</property>
+                        <property name="tooltip-text" translatable="yes">Format JSON (Ctrl+Shift+F)</property>
+                        <property name="action-name">win.format</property>
+                      </object>
+                    </child>
+                    <child>
+                      <object class="GtkButton" id="minify_button">
+                        <property name="label" translatable="yes">Minify</property>
+                        <property name="tooltip-text" translatable="yes">Minify JSON (Ctrl+Shift+M)</property>
+                        <property name="action-name">win.minify</property>
+                      </object>
+                    </child>
+                  </object>
+                </child>
+              </object>
+            </child>
+            <property name="content">
+              <object class="GtkStack" id="content_stack">
+                <property name="transition-type">crossfade</property>
+                <child>
+                  <object class="GtkStackPage">
+                    <property name="name">empty</property>
+                    <property name="child">
+                      <object class="AdwStatusPage">
+                        <property name="icon-name">me.yashgaurkar.JsonLens</property>
+                        <property name="title" translatable="yes">Open a JSON File</property>
+                        <property name="description" translatable="yes">Drop a .json file here or open one from disk to inspect and format it.</property>
+                        <property name="child">
+                          <object class="GtkButton">
+                            <property name="label" translatable="yes">Open File…</property>
+                            <property name="halign">center</property>
+                            <property name="action-name">win.open</property>
+                            <style>
+                              <class name="suggested-action"/>
+                              <class name="pill"/>
+                            </style>
+                          </object>
+                        </property>
+                      </object>
+                    </property>
+                  </object>
+                </child>
+                <child>
+                  <object class="GtkStackPage">
+                    <property name="name">viewer</property>
+                    <property name="child">
+                      <object class="GtkBox" id="viewer_container">
+                        <property name="orientation">vertical</property>
+                        <property name="vexpand">True</property>
+                        <property name="hexpand">True</property>
+                      </object>
+                    </property>
+                  </object>
+                </child>
+              </object>
+            </property>
+          </object>
+        </property>
+      </object>
+    </property>
+  </template>
+  <menu id="primary_menu">
+    <section>
+      <item>
+        <attribute name="label" translatable="yes">_Open File…</attribute>
+        <attribute name="action">win.open</attribute>
+      </item>
+    </section>
+    <section>
+      <item>
+        <attribute name="label" translatable="yes">_Format JSON</attribute>
+        <attribute name="action">win.format</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">_Minify JSON</attribute>
+        <attribute name="action">win.minify</attribute>
+      </item>
+    </section>
+    <section>
+      <item>
+        <attribute name="label" translatable="yes">_Keyboard Shortcuts</attribute>
+        <attribute name="action">app.shortcuts</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">_About JsonLens</attribute>
+        <attribute name="action">app.about</attribute>
+      </item>
+    </section>
+  </menu>
+</interface>

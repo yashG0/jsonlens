@@ -1,0 +1,7 @@
+# List of source files containing translatable strings.
+# Please keep this file sorted alphabetically.
+crates/jsonlens-ui/src/shortcuts-dialog.ui
+crates/jsonlens-ui/src/window.ui
+data/me.yashgaurkar.JsonLens.desktop.in
+data/me.yashgaurkar.JsonLens.gschema.xml
+data/me.yashgaurkar.JsonLens.metainfo.xml.in
