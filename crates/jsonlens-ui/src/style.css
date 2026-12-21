@@ -6,3 +6,16 @@
 .json-editor {
     font-size: 11pt;
 }
+
+.search-match-count {
+    min-width: 58px;
+    font-size: 0.9em;
+}
+
+.search-toggle-btn {
+    font-family: monospace;
+    font-weight: 600;
+    min-width: 32px;
+    padding-left: 6px;
+    padding-right: 6px;
+}

@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gettextrs::gettext;
@@ -10,7 +12,9 @@ mod imp {
     use super::*;
 
     #[derive(Debug, Default)]
-    pub struct JsonlensApplication {}
+    pub struct JsonlensApplication {
+        pub stdin_content: RefCell<Option<String>>,
+    }
 
     #[glib::object_subclass]
     impl ObjectSubclass for JsonlensApplication {
@@ -36,10 +40,22 @@ mod imp {
 
         fn activate(&self) {
             let application = self.obj();
-            let window = application.active_window().unwrap_or_else(|| {
-                let window = JsonlensWindow::new(&*application);
-                window.upcast()
-            });
+            let window = application.ensure_window();
+
+            if let Some(content) = self.stdin_content.borrow_mut().take() {
+                window.load_text(&content, Some(&gettext("stdin")));
+            }
+
+            window.present();
+        }
+
+        fn open(&self, files: &[gio::File], _hint: &str) {
+            let application = self.obj();
+            let window = application.ensure_window();
+
+            if let Some(file) = files.first() {
+                window.open_file(file);
+            }
 
             window.present();
         }
@@ -56,12 +72,29 @@ glib::wrapper! {
 }
 
 impl JsonlensApplication {
-    pub fn new(application_id: &str, flags: &gio::ApplicationFlags) -> Self {
-        glib::Object::builder()
+    pub fn new(
+        application_id: &str,
+        flags: &gio::ApplicationFlags,
+        stdin_content: Option<String>,
+    ) -> Self {
+        let app: Self = glib::Object::builder()
             .property("application-id", application_id)
             .property("flags", flags)
             .property("resource-base-path", "/me/yashgaurkar/JsonLens")
-            .build()
+            .build();
+        app.imp().stdin_content.replace(stdin_content);
+        app
+    }
+
+    fn ensure_window(&self) -> JsonlensWindow {
+        if let Some(window) = self
+            .active_window()
+            .and_then(|w| w.downcast::<JsonlensWindow>().ok())
+        {
+            window
+        } else {
+            JsonlensWindow::new(self)
+        }
     }
 
     fn setup_gactions(&self) {
@@ -81,6 +114,7 @@ impl JsonlensApplication {
         self.set_accels_for_action("app.quit", &["<Control>q"]);
         self.set_accels_for_action("app.shortcuts", &["<Control>question"]);
         self.set_accels_for_action("win.open", &["<Control>o"]);
+        self.set_accels_for_action("win.search", &["<Control>f"]);
         self.set_accels_for_action("win.format", &["<Control><Shift>f"]);
         self.set_accels_for_action("win.minify", &["<Control><Shift>m"]);
     }

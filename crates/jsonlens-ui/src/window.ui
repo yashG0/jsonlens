@@ -21,6 +21,13 @@
                     <property name="action-name">win.open</property>
                   </object>
                 </child>
+                <child type="start">
+                  <object class="GtkButton" id="paste_button">
+                    <property name="icon-name">edit-paste-symbolic</property>
+                    <property name="tooltip-text" translatable="yes">Paste JSON from Clipboard</property>
+                    <property name="action-name">win.paste</property>
+                  </object>
+                </child>
                 <property name="title-widget">
                   <object class="AdwWindowTitle" id="window_title">
                     <property name="title" translatable="yes">JsonLens</property>
@@ -32,6 +39,13 @@
                     <property name="icon-name">open-menu-symbolic</property>
                     <property name="tooltip-text" translatable="yes">Main Menu</property>
                     <property name="menu-model">primary_menu</property>
+                  </object>
+                </child>
+                <child type="end">
+                  <object class="GtkToggleButton" id="search_button">
+                    <property name="icon-name">edit-find-symbolic</property>
+                    <property name="tooltip-text" translatable="yes">Search (Ctrl+F)</property>
+                    <property name="action-name">win.search</property>
                   </object>
                 </child>
                 <child type="end">
@@ -67,16 +81,31 @@
                       <object class="AdwStatusPage">
                         <property name="icon-name">me.yashgaurkar.JsonLens</property>
                         <property name="title" translatable="yes">Open a JSON File</property>
-                        <property name="description" translatable="yes">Drop a .json file here or open one from disk to inspect and format it.</property>
+                        <property name="description" translatable="yes">Drop a .json file here, paste from clipboard, or open one from disk.</property>
                         <property name="child">
-                          <object class="GtkButton">
-                            <property name="label" translatable="yes">Open File…</property>
+                          <object class="GtkBox">
+                            <property name="orientation">horizontal</property>
                             <property name="halign">center</property>
-                            <property name="action-name">win.open</property>
-                            <style>
-                              <class name="suggested-action"/>
-                              <class name="pill"/>
-                            </style>
+                            <property name="spacing">12</property>
+                            <child>
+                              <object class="GtkButton">
+                                <property name="label" translatable="yes">Open File…</property>
+                                <property name="action-name">win.open</property>
+                                <style>
+                                  <class name="suggested-action"/>
+                                  <class name="pill"/>
+                                </style>
+                              </object>
+                            </child>
+                            <child>
+                              <object class="GtkButton">
+                                <property name="label" translatable="yes">Paste from Clipboard</property>
+                                <property name="action-name">win.paste</property>
+                                <style>
+                                  <class name="pill"/>
+                                </style>
+                              </object>
+                            </child>
                           </object>
                         </property>
                       </object>
@@ -108,8 +137,16 @@
         <attribute name="label" translatable="yes">_Open File…</attribute>
         <attribute name="action">win.open</attribute>
       </item>
+      <item>
+        <attribute name="label" translatable="yes">_Paste from Clipboard</attribute>
+        <attribute name="action">win.paste</attribute>
+      </item>
     </section>
     <section>
+      <item>
+        <attribute name="label" translatable="yes">_Find…</attribute>
+        <attribute name="action">win.search</attribute>
+      </item>
       <item>
         <attribute name="label" translatable="yes">_Format JSON</attribute>
         <attribute name="action">win.format</attribute>

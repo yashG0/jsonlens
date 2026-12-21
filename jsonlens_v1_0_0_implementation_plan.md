@@ -115,12 +115,12 @@ To handle multi-megabyte JSON files smoothly:
 
 ### Phase 2 — `v0.2.0`: Validation, Search & Developer Input
 **Goal:** Non-blocking parsing, instant search, and zero-friction data input.
-- [ ] Move JSON parsing off the main thread using `gio::spawn_blocking`.
-- [ ] Build structured error reporting in `jsonlens-core` returning exact `line:column` and message.
-- [ ] Add `adw::Banner` with **"Jump to error"** button that focuses and scrolls `sourceview5::Buffer` to the error span.
-- [ ] Add `adw::SearchBar` (`Ctrl+F`) backed by `sourceview5::SearchContext` with case-sensitive and regex toggles.
-- [ ] Support **Paste from Clipboard** (`Ctrl+V` when not focused in an editable field).
-- [ ] Support **Stdin piping** (`jsonlens -` or `cat data.json | jsonlens`) and CLI file path arguments.
+- [x] Move JSON parsing off the main thread using `gio::spawn_blocking`.
+- [x] Build structured error reporting in `jsonlens-core` returning exact `line:column` and message.
+- [x] Add `adw::Banner` with **"Jump to error"** button that focuses and scrolls `sourceview5::Buffer` to the error span.
+- [x] Add `adw::SearchBar` (`Ctrl+F`) backed by `sourceview5::SearchContext` with case-sensitive and regex toggles.
+- [x] Support **Paste from Clipboard** (`Ctrl+V` when not focused in an editable field).
+- [x] Support **Stdin piping** (`jsonlens -` or `cat data.json | jsonlens`) and CLI file path arguments.
 
 **Definition of Done:** Invalid JSON clearly reports the error location and jumps right to it; large files do not freeze the UI; users can pipe `curl` output directly into `jsonlens`.
 

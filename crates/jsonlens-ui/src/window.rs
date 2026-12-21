@@ -53,15 +53,34 @@ mod imp {
             let obj_weak = obj.downgrade();
             raw_view.buffer().connect_changed(move |_| {
                 if let Some(window) = obj_weak.upgrade() {
-                    window.update_format_actions();
+                    window.update_document_actions();
                 }
             });
+
+            // Keep win.search stateful action synced when user closes search bar via Escape/close button.
+            let obj_weak = obj.downgrade();
+            raw_view
+                .search_bar()
+                .connect_search_mode_enabled_notify(move |bar| {
+                    if let Some(window) = obj_weak.upgrade() {
+                        if let Some(action) = window
+                            .lookup_action("search")
+                            .and_then(|a| a.downcast::<gio::SimpleAction>().ok())
+                        {
+                            let enabled = bar.is_search_mode();
+                            if action.state().and_then(|s| s.get::<bool>()) != Some(enabled) {
+                                action.set_state(&enabled.to_variant());
+                            }
+                        }
+                    }
+                });
 
             self.raw_view.replace(Some(raw_view));
 
             obj.setup_actions();
             obj.setup_drop_target();
-            obj.update_format_actions();
+            obj.setup_paste_shortcut();
+            obj.update_document_actions();
         }
     }
 
@@ -89,6 +108,9 @@ impl JsonlensWindow {
         let open_action = gio::ActionEntry::builder("open")
             .activate(move |window: &Self, _, _| window.prompt_open_file())
             .build();
+        let paste_action = gio::ActionEntry::builder("paste")
+            .activate(move |window: &Self, _, _| window.paste_from_clipboard())
+            .build();
         let format_action = gio::ActionEntry::builder("format")
             .activate(move |window: &Self, _, _| window.format_document(true))
             .build();
@@ -96,7 +118,21 @@ impl JsonlensWindow {
             .activate(move |window: &Self, _, _| window.format_document(false))
             .build();
 
-        self.add_action_entries([open_action, format_action, minify_action]);
+        self.add_action_entries([open_action, paste_action, format_action, minify_action]);
+
+        let search_action = gio::SimpleAction::new_stateful("search", None, &false.to_variant());
+        let obj_weak = self.downgrade();
+        search_action.connect_change_state(move |action, value| {
+            let Some(window) = obj_weak.upgrade() else {
+                return;
+            };
+            let active = value.and_then(|v| v.get::<bool>()).unwrap_or(false);
+            action.set_state(&active.to_variant());
+            if let Some(raw_view) = window.imp().raw_view.borrow().as_ref() {
+                raw_view.set_search_active(active);
+            };
+        });
+        self.add_action(&search_action);
     }
 
     fn setup_drop_target(&self) {
@@ -135,13 +171,65 @@ impl JsonlensWindow {
         imp.toolbar_view.add_controller(drop_target);
     }
 
-    fn update_format_actions(&self) {
+    /// Handles Ctrl+V as "Load from clipboard" only when focus is not inside an editable input.
+    fn setup_paste_shortcut(&self) {
+        let key_controller = gtk::EventControllerKey::new();
+        let obj_weak = self.downgrade();
+
+        key_controller.connect_key_pressed(move |_, key, _, modifier| {
+            let ctrl_only = modifier.contains(gdk::ModifierType::CONTROL_MASK)
+                && !modifier.contains(gdk::ModifierType::SHIFT_MASK)
+                && !modifier.contains(gdk::ModifierType::ALT_MASK)
+                && !modifier.contains(gdk::ModifierType::SUPER_MASK);
+
+            if !ctrl_only || !matches!(key, gdk::Key::v | gdk::Key::V) {
+                return glib::Propagation::Proceed;
+            }
+
+            let Some(window) = obj_weak.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+
+            if window.is_focus_in_editable() {
+                return glib::Propagation::Proceed;
+            }
+
+            window.paste_from_clipboard();
+            glib::Propagation::Stop
+        });
+
+        self.add_controller(key_controller);
+    }
+
+    fn is_focus_in_editable(&self) -> bool {
+        let Some(focus) = gtk::prelude::RootExt::focus(self) else {
+            return false;
+        };
+
+        let mut widget = Some(focus);
+        while let Some(w) = widget {
+            if w.is::<gtk::Editable>() || w.is::<gtk::TextView>() {
+                return true;
+            }
+            widget = w.parent();
+        }
+        false
+    }
+
+    fn update_document_actions(&self) {
         let has_content = self
             .imp()
             .raw_view
             .borrow()
             .as_ref()
             .is_some_and(|rv| !rv.is_empty());
+
+        let is_viewing = self
+            .imp()
+            .content_stack
+            .visible_child_name()
+            .as_deref()
+            == Some("viewer");
 
         for name in ["format", "minify"] {
             if let Some(action) = self
@@ -150,6 +238,13 @@ impl JsonlensWindow {
             {
                 action.set_enabled(has_content);
             }
+        }
+
+        if let Some(action) = self
+            .lookup_action("search")
+            .and_then(|a| a.downcast::<gio::SimpleAction>().ok())
+        {
+            action.set_enabled(is_viewing);
         }
     }
 
@@ -198,6 +293,33 @@ impl JsonlensWindow {
         });
     }
 
+    pub fn paste_from_clipboard(&self) {
+        let clipboard = self.clipboard();
+        let obj_weak = self.downgrade();
+
+        clipboard.read_text_async(gio::Cancellable::NONE, move |result| {
+            let Some(window) = obj_weak.upgrade() else {
+                return;
+            };
+
+            match result {
+                Ok(Some(text)) if !text.trim().is_empty() => {
+                    window.load_text(&text, Some(&gettext("Clipboard")));
+                }
+                Ok(_) => {
+                    window.show_toast(&gettext("Clipboard does not contain text"));
+                }
+                Err(err) => {
+                    window.show_toast(&format!(
+                        "{}: {}",
+                        gettext("Failed to read clipboard"),
+                        err
+                    ));
+                }
+            }
+        });
+    }
+
     pub fn open_file(&self, file: &gio::File) {
         let file_name = file
             .basename()
@@ -230,14 +352,14 @@ impl JsonlensWindow {
         });
     }
 
-    fn load_text(&self, text: &str, subtitle: Option<&str>) {
+    pub fn load_text(&self, text: &str, subtitle: Option<&str>) {
         let imp = self.imp();
         if let Some(raw_view) = imp.raw_view.borrow().as_ref() {
             raw_view.set_text(text);
         }
         imp.window_title.set_subtitle(subtitle.unwrap_or(""));
         imp.content_stack.set_visible_child_name("viewer");
-        self.update_format_actions();
+        self.update_document_actions();
     }
 
     fn format_document(&self, pretty: bool) {
@@ -253,21 +375,38 @@ impl JsonlensWindow {
             return;
         }
 
-        let result = if pretty {
-            jsonlens_core::format_pretty(&text)
-        } else {
-            jsonlens_core::format_minified(&text)
-        };
+        let obj_weak = self.downgrade();
+        glib::spawn_future_local(async move {
+            let result = gio::spawn_blocking(move || {
+                if pretty {
+                    jsonlens_core::format_pretty(&text)
+                } else {
+                    jsonlens_core::format_minified(&text)
+                }
+            })
+            .await;
 
-        match result {
-            Ok(formatted) => {
-                if let Some(raw_view) = self.imp().raw_view.borrow().as_ref() {
-                    raw_view.set_text(&formatted);
+            let Some(window) = obj_weak.upgrade() else {
+                return;
+            };
+            let Ok(formatted) = result else {
+                return;
+            };
+
+            match formatted {
+                Ok(output) => {
+                    if let Some(raw_view) = window.imp().raw_view.borrow().as_ref() {
+                        raw_view.set_text(&output);
+                    }
+                }
+                Err(err) => {
+                    let message = format!("{}: {}", gettext("Invalid JSON"), err);
+                    if let Some(raw_view) = window.imp().raw_view.borrow().as_ref() {
+                        raw_view.show_error(err);
+                    }
+                    window.show_toast(&message);
                 }
             }
-            Err(err) => {
-                self.show_toast(&format!("{}: {}", gettext("Invalid JSON"), err));
-            }
-        }
+        });
     }
 }

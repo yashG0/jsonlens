@@ -1,12 +1,30 @@
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::Duration;
+
 use adw::prelude::*;
-use gtk::glib;
+use gettextrs::gettext;
+use gtk::{gdk, gio, glib};
+use jsonlens_core::JsonError;
 use sourceview5::prelude::*;
 
-/// Syntax-highlighted JSON viewer/editor backed by GtkSourceView 5.
+const VALIDATION_DEBOUNCE: Duration = Duration::from_millis(180);
+
+/// Syntax-highlighted JSON viewer/editor with async validation banner and search bar.
 #[derive(Debug)]
 pub struct RawView {
-    scrolled_window: gtk::ScrolledWindow,
+    container: gtk::Box,
+    error_banner: adw::Banner,
+    search_bar: gtk::SearchBar,
+    search_entry: gtk::SearchEntry,
+    match_label: gtk::Label,
+    view: sourceview5::View,
     buffer: sourceview5::Buffer,
+    search_settings: sourceview5::SearchSettings,
+    search_context: sourceview5::SearchContext,
+    current_error: Rc<RefCell<Option<JsonError>>>,
+    validation_gen: Rc<Cell<u64>>,
+    pending_timeout: Rc<RefCell<Option<glib::SourceId>>>,
     _dark_handler_id: Option<glib::SignalHandlerId>,
 }
 
@@ -22,7 +40,7 @@ impl RawView {
         Self::apply_style_scheme(&buffer, style_manager.is_dark());
 
         let buffer_weak = buffer.downgrade();
-        let handler_id = style_manager.connect_dark_notify(move |manager| {
+        let dark_handler_id = style_manager.connect_dark_notify(move |manager| {
             if let Some(buffer) = buffer_weak.upgrade() {
                 Self::apply_style_scheme(&buffer, manager.is_dark());
             }
@@ -49,10 +67,547 @@ impl RawView {
             .child(&view)
             .build();
 
-        Self {
-            scrolled_window,
+        // Error banner with "Jump to error" action.
+        let error_banner = adw::Banner::builder()
+            .button_label(gettext("Jump to error"))
+            .revealed(false)
+            .build();
+
+        // Search bar backed by GtkSourceView SearchContext.
+        let search_settings = sourceview5::SearchSettings::builder()
+            .wrap_around(true)
+            .case_sensitive(false)
+            .regex_enabled(false)
+            .build();
+        let search_context = sourceview5::SearchContext::new(&buffer, Some(&search_settings));
+        search_context.set_highlight(true);
+
+        let search_entry = gtk::SearchEntry::builder()
+            .placeholder_text(gettext("Find in JSON…"))
+            .hexpand(true)
+            .width_chars(24)
+            .build();
+
+        let match_label = gtk::Label::builder()
+            .css_classes(["dim-label", "numeric", "search-match-count"])
+            .xalign(0.5)
+            .build();
+
+        let prev_button = gtk::Button::builder()
+            .icon_name("go-up-symbolic")
+            .tooltip_text(gettext("Previous Match (Shift+Enter)"))
+            .build();
+        let next_button = gtk::Button::builder()
+            .icon_name("go-down-symbolic")
+            .tooltip_text(gettext("Next Match (Enter)"))
+            .build();
+
+        let nav_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .css_classes(["linked"])
+            .build();
+        nav_box.append(&prev_button);
+        nav_box.append(&next_button);
+
+        let case_toggle = gtk::ToggleButton::builder()
+            .label("Aa")
+            .tooltip_text(gettext("Match Case"))
+            .css_classes(["search-toggle-btn"])
+            .build();
+        let regex_toggle = gtk::ToggleButton::builder()
+            .label(".*")
+            .tooltip_text(gettext("Regular Expression"))
+            .css_classes(["search-toggle-btn"])
+            .build();
+
+        let toggles_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .css_classes(["linked"])
+            .build();
+        toggles_box.append(&case_toggle);
+        toggles_box.append(&regex_toggle);
+
+        let close_button = gtk::Button::builder()
+            .icon_name("window-close-symbolic")
+            .tooltip_text(gettext("Close Search (Escape)"))
+            .css_classes(["flat", "circular"])
+            .build();
+
+        let search_row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(6)
+            .halign(gtk::Align::Center)
+            .build();
+        search_row.append(&search_entry);
+        search_row.append(&match_label);
+        search_row.append(&nav_box);
+        search_row.append(&toggles_box);
+        search_row.append(&close_button);
+
+        let search_bar = gtk::SearchBar::builder()
+            .child(&search_row)
+            .show_close_button(false)
+            .build();
+        search_bar.connect_entry(&search_entry);
+
+        let container = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .hexpand(true)
+            .vexpand(true)
+            .build();
+        container.append(&error_banner);
+        container.append(&search_bar);
+        container.append(&scrolled_window);
+
+        let current_error: Rc<RefCell<Option<JsonError>>> = Rc::new(RefCell::new(None));
+        let validation_gen = Rc::new(Cell::new(0u64));
+        let pending_timeout: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
+
+        let raw_view = Self {
+            container,
+            error_banner,
+            search_bar,
+            search_entry,
+            match_label,
+            view,
             buffer,
-            _dark_handler_id: Some(handler_id),
+            search_settings,
+            search_context,
+            current_error,
+            validation_gen,
+            pending_timeout,
+            _dark_handler_id: Some(dark_handler_id),
+        };
+
+        raw_view.wire_signals(&prev_button, &next_button, &case_toggle, &regex_toggle, &close_button);
+        raw_view
+    }
+
+    fn wire_signals(
+        &self,
+        prev_button: &gtk::Button,
+        next_button: &gtk::Button,
+        case_toggle: &gtk::ToggleButton,
+        regex_toggle: &gtk::ToggleButton,
+        close_button: &gtk::Button,
+    ) {
+        // Banner "Jump to error".
+        {
+            let view_weak = self.view.downgrade();
+            let buffer_weak = self.buffer.downgrade();
+            let current_error = Rc::clone(&self.current_error);
+            self.error_banner.connect_button_clicked(move |_| {
+                if let (Some(view), Some(buffer)) = (view_weak.upgrade(), buffer_weak.upgrade()) {
+                    if let Some(err) = current_error.borrow().clone() {
+                        Self::scroll_to_error(&view, &buffer, &err);
+                    }
+                }
+            });
+        }
+
+        // Debounced off-thread validation whenever the buffer changes.
+        {
+            let buffer_weak = self.buffer.downgrade();
+            let banner_weak = self.error_banner.downgrade();
+            let current_error = Rc::clone(&self.current_error);
+            let validation_gen = Rc::clone(&self.validation_gen);
+            let pending_timeout = Rc::clone(&self.pending_timeout);
+
+            self.buffer.connect_changed(move |_| {
+                Self::schedule_validation(
+                    &buffer_weak,
+                    &banner_weak,
+                    &current_error,
+                    &validation_gen,
+                    &pending_timeout,
+                );
+            });
+        }
+
+        // Search text changes.
+        {
+            let settings = self.search_settings.clone();
+            let context = self.search_context.clone();
+            let view_weak = self.view.downgrade();
+            let buffer_weak = self.buffer.downgrade();
+            let match_label_weak = self.match_label.downgrade();
+            let entry_weak = self.search_entry.downgrade();
+
+            self.search_entry.connect_search_changed(move |entry| {
+                let query = entry.text();
+                let query_opt = if query.is_empty() {
+                    None
+                } else {
+                    Some(query.as_str())
+                };
+                settings.set_search_text(query_opt);
+
+                if let (Some(view), Some(buffer), Some(match_label)) = (
+                    view_weak.upgrade(),
+                    buffer_weak.upgrade(),
+                    match_label_weak.upgrade(),
+                ) {
+                    if query.is_empty() {
+                        match_label.set_text("");
+                        if let Some(e) = entry_weak.upgrade() {
+                            e.remove_css_class("error");
+                        }
+                    } else {
+                        let start = buffer.start_iter();
+                        Self::step_match(
+                            &view,
+                            &buffer,
+                            &context,
+                            &match_label,
+                            true,
+                            Some(start),
+                        );
+                        if let Some(e) = entry_weak.upgrade() {
+                            Self::update_entry_error_state(&e, &context);
+                        }
+                    }
+                }
+            });
+        }
+
+        // Occurrence count updates asynchronously from GtkSourceView.
+        {
+            let match_label_weak = self.match_label.downgrade();
+            let buffer_weak = self.buffer.downgrade();
+            let entry_weak = self.search_entry.downgrade();
+            self.search_context.connect_occurrences_count_notify(move |context| {
+                if let (Some(label), Some(buffer), Some(entry)) = (
+                    match_label_weak.upgrade(),
+                    buffer_weak.upgrade(),
+                    entry_weak.upgrade(),
+                ) {
+                    if entry.text().is_empty() {
+                        label.set_text("");
+                        entry.remove_css_class("error");
+                    } else {
+                        Self::update_match_label(&label, &buffer, context);
+                        Self::update_entry_error_state(&entry, context);
+                    }
+                }
+            });
+        }
+
+        // Regex error highlight.
+        {
+            let entry_weak = self.search_entry.downgrade();
+            self.search_context.connect_regex_error_notify(move |context| {
+                if let Some(entry) = entry_weak.upgrade() {
+                    Self::update_entry_error_state(&entry, context);
+                }
+            });
+        }
+
+        // Enter in search entry -> next match.
+        {
+            let view_weak = self.view.downgrade();
+            let buffer_weak = self.buffer.downgrade();
+            let context = self.search_context.clone();
+            let match_label_weak = self.match_label.downgrade();
+            self.search_entry.connect_activate(move |_| {
+                if let (Some(view), Some(buffer), Some(label)) = (
+                    view_weak.upgrade(),
+                    buffer_weak.upgrade(),
+                    match_label_weak.upgrade(),
+                ) {
+                    Self::step_match(&view, &buffer, &context, &label, true, None);
+                }
+            });
+        }
+
+        // Key bindings inside search entry: Shift+Enter / Up = prev, Down = next, Escape = close.
+        {
+            let key_controller = gtk::EventControllerKey::new();
+            let view_weak = self.view.downgrade();
+            let buffer_weak = self.buffer.downgrade();
+            let context = self.search_context.clone();
+            let match_label_weak = self.match_label.downgrade();
+            let search_bar_weak = self.search_bar.downgrade();
+
+            key_controller.connect_key_pressed(move |_, key, _, modifier| {
+                let shift = modifier.contains(gdk::ModifierType::SHIFT_MASK);
+                match key {
+                    gdk::Key::Escape => {
+                        if let Some(bar) = search_bar_weak.upgrade() {
+                            bar.set_search_mode(false);
+                        }
+                        if let Some(view) = view_weak.upgrade() {
+                            view.grab_focus();
+                        }
+                        glib::Propagation::Stop
+                    }
+                    gdk::Key::Return | gdk::Key::KP_Enter if shift => {
+                        if let (Some(view), Some(buffer), Some(label)) = (
+                            view_weak.upgrade(),
+                            buffer_weak.upgrade(),
+                            match_label_weak.upgrade(),
+                        ) {
+                            Self::step_match(&view, &buffer, &context, &label, false, None);
+                        }
+                        glib::Propagation::Stop
+                    }
+                    gdk::Key::Up => {
+                        if let (Some(view), Some(buffer), Some(label)) = (
+                            view_weak.upgrade(),
+                            buffer_weak.upgrade(),
+                            match_label_weak.upgrade(),
+                        ) {
+                            Self::step_match(&view, &buffer, &context, &label, false, None);
+                        }
+                        glib::Propagation::Stop
+                    }
+                    gdk::Key::Down => {
+                        if let (Some(view), Some(buffer), Some(label)) = (
+                            view_weak.upgrade(),
+                            buffer_weak.upgrade(),
+                            match_label_weak.upgrade(),
+                        ) {
+                            Self::step_match(&view, &buffer, &context, &label, true, None);
+                        }
+                        glib::Propagation::Stop
+                    }
+                    _ => glib::Propagation::Proceed,
+                }
+            });
+            self.search_entry.add_controller(key_controller);
+        }
+
+        // Previous / Next buttons.
+        {
+            let view_weak = self.view.downgrade();
+            let buffer_weak = self.buffer.downgrade();
+            let context = self.search_context.clone();
+            let match_label_weak = self.match_label.downgrade();
+            prev_button.connect_clicked(move |_| {
+                if let (Some(view), Some(buffer), Some(label)) = (
+                    view_weak.upgrade(),
+                    buffer_weak.upgrade(),
+                    match_label_weak.upgrade(),
+                ) {
+                    Self::step_match(&view, &buffer, &context, &label, false, None);
+                }
+            });
+        }
+        {
+            let view_weak = self.view.downgrade();
+            let buffer_weak = self.buffer.downgrade();
+            let context = self.search_context.clone();
+            let match_label_weak = self.match_label.downgrade();
+            next_button.connect_clicked(move |_| {
+                if let (Some(view), Some(buffer), Some(label)) = (
+                    view_weak.upgrade(),
+                    buffer_weak.upgrade(),
+                    match_label_weak.upgrade(),
+                ) {
+                    Self::step_match(&view, &buffer, &context, &label, true, None);
+                }
+            });
+        }
+
+        // Case-sensitive and regex toggles.
+        {
+            let settings = self.search_settings.clone();
+            case_toggle.connect_toggled(move |btn| {
+                settings.set_case_sensitive(btn.is_active());
+            });
+        }
+        {
+            let settings = self.search_settings.clone();
+            regex_toggle.connect_toggled(move |btn| {
+                settings.set_regex_enabled(btn.is_active());
+            });
+        }
+
+        // Close button.
+        {
+            let search_bar_weak = self.search_bar.downgrade();
+            let view_weak = self.view.downgrade();
+            close_button.connect_clicked(move |_| {
+                if let Some(bar) = search_bar_weak.upgrade() {
+                    bar.set_search_mode(false);
+                }
+                if let Some(view) = view_weak.upgrade() {
+                    view.grab_focus();
+                }
+            });
+        }
+    }
+
+    fn schedule_validation(
+        buffer_weak: &glib::WeakRef<sourceview5::Buffer>,
+        banner_weak: &glib::WeakRef<adw::Banner>,
+        current_error: &Rc<RefCell<Option<JsonError>>>,
+        validation_gen: &Rc<Cell<u64>>,
+        pending_timeout: &Rc<RefCell<Option<glib::SourceId>>>,
+    ) {
+        if let Some(source_id) = pending_timeout.borrow_mut().take() {
+            source_id.remove();
+        }
+
+        let next_gen = validation_gen.get().wrapping_add(1);
+        validation_gen.set(next_gen);
+
+        let buffer_weak = buffer_weak.clone();
+        let banner_weak = banner_weak.clone();
+        let current_error = Rc::clone(current_error);
+        let validation_gen = Rc::clone(validation_gen);
+        let pending_timeout_ref = Rc::clone(pending_timeout);
+
+        let source_id = glib::timeout_add_local_once(VALIDATION_DEBOUNCE, move || {
+            pending_timeout_ref.borrow_mut().take();
+
+            let Some(buffer) = buffer_weak.upgrade() else {
+                return;
+            };
+            let start = buffer.start_iter();
+            let end = buffer.end_iter();
+            let text = buffer.text(&start, &end, false).to_string();
+
+            if text.trim().is_empty() {
+                current_error.borrow_mut().take();
+                if let Some(banner) = banner_weak.upgrade() {
+                    banner.set_revealed(false);
+                }
+                return;
+            }
+
+            let banner_weak = banner_weak.clone();
+            let current_error = Rc::clone(&current_error);
+            let validation_gen = Rc::clone(&validation_gen);
+
+            glib::spawn_future_local(async move {
+                let result =
+                    gio::spawn_blocking(move || jsonlens_core::validate_json(&text)).await;
+
+                // Discard stale results from earlier edits.
+                if validation_gen.get() != next_gen {
+                    return;
+                }
+
+                let Ok(validation) = result else {
+                    return;
+                };
+
+                match validation {
+                    Ok(()) => {
+                        current_error.borrow_mut().take();
+                        if let Some(banner) = banner_weak.upgrade() {
+                            banner.set_revealed(false);
+                        }
+                    }
+                    Err(err) => {
+                        let title = err.to_string();
+                        current_error.borrow_mut().replace(err);
+                        if let Some(banner) = banner_weak.upgrade() {
+                            banner.set_title(&title);
+                            banner.set_revealed(true);
+                        }
+                    }
+                }
+            });
+        });
+
+        pending_timeout.borrow_mut().replace(source_id);
+    }
+
+    fn scroll_to_error(view: &sourceview5::View, buffer: &sourceview5::Buffer, err: &JsonError) {
+        let line_count = buffer.line_count().max(1);
+        let line_idx = (err.line.saturating_sub(1) as i32).clamp(0, line_count - 1);
+
+        let Some(mut iter) = buffer.iter_at_line(line_idx) else {
+            return;
+        };
+
+        let chars_in_line = iter.chars_in_line();
+        let max_offset = if iter.ends_line() {
+            0
+        } else {
+            (chars_in_line - 1).max(0)
+        };
+        let col_offset = (err.column.saturating_sub(1) as i32).clamp(0, max_offset);
+        iter.set_line_offset(col_offset);
+
+        buffer.place_cursor(&iter);
+        view.grab_focus();
+        view.scroll_to_iter(&mut iter, 0.25, true, 0.0, 0.5);
+    }
+
+    fn step_match(
+        view: &sourceview5::View,
+        buffer: &sourceview5::Buffer,
+        context: &sourceview5::SearchContext,
+        match_label: &gtk::Label,
+        forward: bool,
+        start_from: Option<gtk::TextIter>,
+    ) {
+        let anchor = start_from.unwrap_or_else(|| {
+            if let Some((sel_start, sel_end)) = buffer.selection_bounds() {
+                if forward {
+                    sel_end
+                } else {
+                    sel_start
+                }
+            } else {
+                buffer.iter_at_mark(&buffer.get_insert())
+            }
+        });
+
+        let found = if forward {
+            context.forward(&anchor)
+        } else {
+            context.backward(&anchor)
+        };
+
+        if let Some((mut match_start, match_end, _wrapped)) = found {
+            buffer.select_range(&match_start, &match_end);
+            view.scroll_to_iter(&mut match_start, 0.2, false, 0.0, 0.5);
+        }
+
+        Self::update_match_label(match_label, buffer, context);
+    }
+
+    fn update_match_label(
+        label: &gtk::Label,
+        buffer: &sourceview5::Buffer,
+        context: &sourceview5::SearchContext,
+    ) {
+        if context.regex_error().is_some() {
+            label.set_text(&gettext("Invalid regex"));
+            return;
+        }
+
+        let total = context.occurrences_count();
+        if total < 0 {
+            label.set_text("");
+            return;
+        }
+        if total == 0 {
+            label.set_text(&gettext("No matches"));
+            return;
+        }
+
+        if let Some((sel_start, sel_end)) = buffer.selection_bounds() {
+            let pos = context.occurrence_position(&sel_start, &sel_end);
+            if pos > 0 {
+                label.set_text(&format!("{pos} / {total}"));
+                return;
+            }
+        }
+
+        label.set_text(&format!("{total}"));
+    }
+
+    fn update_entry_error_state(entry: &gtk::SearchEntry, context: &sourceview5::SearchContext) {
+        let has_error =
+            context.regex_error().is_some() || context.occurrences_count() == 0;
+        if has_error {
+            entry.add_css_class("error");
+        } else {
+            entry.remove_css_class("error");
         }
     }
 
@@ -64,12 +619,16 @@ impl RawView {
         }
     }
 
-    pub fn widget(&self) -> &gtk::ScrolledWindow {
-        &self.scrolled_window
+    pub fn widget(&self) -> &gtk::Box {
+        &self.container
     }
 
     pub fn buffer(&self) -> &sourceview5::Buffer {
         &self.buffer
+    }
+
+    pub fn search_bar(&self) -> &gtk::SearchBar {
+        &self.search_bar
     }
 
     pub fn text(&self) -> String {
@@ -89,6 +648,28 @@ impl RawView {
 
     pub fn is_empty(&self) -> bool {
         self.buffer.char_count() == 0
+    }
+
+    pub fn show_error(&self, err: JsonError) {
+        self.error_banner.set_title(&err.to_string());
+        self.error_banner.set_revealed(true);
+        self.current_error.borrow_mut().replace(err);
+    }
+
+    pub fn set_search_active(&self, active: bool) {
+        self.search_bar.set_search_mode(active);
+        if active {
+            if let Some((sel_start, sel_end)) = self.buffer.selection_bounds() {
+                let selected = self.buffer.text(&sel_start, &sel_end, false);
+                if !selected.is_empty() && !selected.contains('\n') {
+                    self.search_entry.set_text(&selected);
+                }
+            }
+            self.search_entry.grab_focus();
+            self.search_entry.select_region(0, -1);
+        } else {
+            self.view.grab_focus();
+        }
     }
 }
 
