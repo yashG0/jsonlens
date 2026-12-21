@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::rc::Rc;
 
 use adw::prelude::*;
 use adw::subclass::prelude::*;
@@ -6,11 +7,12 @@ use gettextrs::gettext;
 use gtk::{gdk, gio, glib};
 
 use crate::raw_view::RawView;
+use crate::tree_view::JsonTreeView;
 
 mod imp {
     use super::*;
 
-    #[derive(Debug, Default, gtk::CompositeTemplate)]
+    #[derive(Default, gtk::CompositeTemplate)]
     #[template(resource = "/me/yashgaurkar/JsonLens/window.ui")]
     pub struct JsonlensWindow {
         #[template_child]
@@ -18,13 +20,20 @@ mod imp {
         #[template_child]
         pub toolbar_view: TemplateChild<adw::ToolbarView>,
         #[template_child]
+        pub title_stack: TemplateChild<gtk::Stack>,
+        #[template_child]
         pub window_title: TemplateChild<adw::WindowTitle>,
         #[template_child]
         pub content_stack: TemplateChild<gtk::Stack>,
         #[template_child]
-        pub viewer_container: TemplateChild<gtk::Box>,
+        pub view_stack: TemplateChild<adw::ViewStack>,
+        #[template_child]
+        pub tree_container: TemplateChild<gtk::Box>,
+        #[template_child]
+        pub raw_container: TemplateChild<gtk::Box>,
 
         pub raw_view: RefCell<Option<RawView>>,
+        pub tree_view: RefCell<Option<JsonTreeView>>,
     }
 
     #[glib::object_subclass]
@@ -48,34 +57,79 @@ mod imp {
 
             let obj = self.obj();
             let raw_view = RawView::new();
-            self.viewer_container.append(raw_view.widget());
+            self.raw_container.append(raw_view.widget());
 
-            let obj_weak = obj.downgrade();
-            raw_view.buffer().connect_changed(move |_| {
-                if let Some(window) = obj_weak.upgrade() {
-                    window.update_document_actions();
-                }
-            });
-
-            // Keep win.search stateful action synced when user closes search bar via Escape/close button.
-            let obj_weak = obj.downgrade();
-            raw_view
-                .search_bar()
-                .connect_search_mode_enabled_notify(move |bar| {
+            let on_toast = {
+                let obj_weak = obj.downgrade();
+                Rc::new(move |msg: &str| {
                     if let Some(window) = obj_weak.upgrade() {
-                        if let Some(action) = window
-                            .lookup_action("search")
-                            .and_then(|a| a.downcast::<gio::SimpleAction>().ok())
-                        {
-                            let enabled = bar.is_search_mode();
-                            if action.state().and_then(|s| s.get::<bool>()) != Some(enabled) {
-                                action.set_state(&enabled.to_variant());
-                            }
-                        }
+                        window.show_toast(msg);
+                    }
+                })
+            };
+
+            let on_switch_raw = {
+                let obj_weak = obj.downgrade();
+                Rc::new(move || {
+                    if let Some(window) = obj_weak.upgrade() {
+                        window.show_view("raw");
+                    }
+                })
+            };
+
+            let tree_view = JsonTreeView::new(on_toast, on_switch_raw);
+            self.tree_container.append(tree_view.widget());
+
+            // Single off-thread parse inside RawView drives both the error banner and Tree View.
+            {
+                let obj_weak = obj.downgrade();
+                raw_view.set_on_parsed(Rc::new(move |parsed| {
+                    let Some(window) = obj_weak.upgrade() else {
+                        return;
+                    };
+                    let tree_ref = window.imp().tree_view.borrow();
+                    let Some(tv) = tree_ref.as_ref() else {
+                        return;
+                    };
+                    match parsed {
+                        None => tv.clear(),
+                        Some(Ok(doc)) => tv.set_document(doc),
+                        Some(Err(err)) => tv.set_invalid(&err),
+                    }
+                }));
+            }
+
+            {
+                let obj_weak = obj.downgrade();
+                raw_view.buffer().connect_changed(move |_| {
+                    if let Some(window) = obj_weak.upgrade() {
+                        window.update_document_actions();
                     }
                 });
+            }
+
+            // Keep win.search stateful action synced when user closes search bar via Escape/close button.
+            {
+                let obj_weak = obj.downgrade();
+                raw_view
+                    .search_bar()
+                    .connect_search_mode_enabled_notify(move |bar| {
+                        if let Some(window) = obj_weak.upgrade() {
+                            if let Some(action) = window
+                                .lookup_action("search")
+                                .and_then(|a| a.downcast::<gio::SimpleAction>().ok())
+                            {
+                                let enabled = bar.is_search_mode();
+                                if action.state().and_then(|s| s.get::<bool>()) != Some(enabled) {
+                                    action.set_state(&enabled.to_variant());
+                                }
+                            }
+                        }
+                    });
+            }
 
             self.raw_view.replace(Some(raw_view));
+            self.tree_view.replace(Some(tree_view));
 
             obj.setup_actions();
             obj.setup_drop_target();
@@ -117,8 +171,21 @@ impl JsonlensWindow {
         let minify_action = gio::ActionEntry::builder("minify")
             .activate(move |window: &Self, _, _| window.format_document(false))
             .build();
+        let view_tree_action = gio::ActionEntry::builder("view-tree")
+            .activate(move |window: &Self, _, _| window.show_view("tree"))
+            .build();
+        let view_raw_action = gio::ActionEntry::builder("view-raw")
+            .activate(move |window: &Self, _, _| window.show_view("raw"))
+            .build();
 
-        self.add_action_entries([open_action, paste_action, format_action, minify_action]);
+        self.add_action_entries([
+            open_action,
+            paste_action,
+            format_action,
+            minify_action,
+            view_tree_action,
+            view_raw_action,
+        ]);
 
         let search_action = gio::SimpleAction::new_stateful("search", None, &false.to_variant());
         let obj_weak = self.downgrade();
@@ -127,6 +194,9 @@ impl JsonlensWindow {
                 return;
             };
             let active = value.and_then(|v| v.get::<bool>()).unwrap_or(false);
+            if active && window.imp().view_stack.visible_child_name().as_deref() != Some("raw") {
+                window.imp().view_stack.set_visible_child_name("raw");
+            }
             action.set_state(&active.to_variant());
             if let Some(raw_view) = window.imp().raw_view.borrow().as_ref() {
                 raw_view.set_search_active(active);
@@ -216,6 +286,18 @@ impl JsonlensWindow {
         false
     }
 
+    fn show_view(&self, name: &str) {
+        let imp = self.imp();
+        if imp.content_stack.visible_child_name().as_deref() == Some("viewer") {
+            imp.view_stack.set_visible_child_name(name);
+            if name == "tree" {
+                if let Some(tv) = imp.tree_view.borrow().as_ref() {
+                    tv.list_view().grab_focus();
+                }
+            }
+        }
+    }
+
     fn update_document_actions(&self) {
         let has_content = self
             .imp()
@@ -240,11 +322,13 @@ impl JsonlensWindow {
             }
         }
 
-        if let Some(action) = self
-            .lookup_action("search")
-            .and_then(|a| a.downcast::<gio::SimpleAction>().ok())
-        {
-            action.set_enabled(is_viewing);
+        for name in ["search", "view-tree", "view-raw"] {
+            if let Some(action) = self
+                .lookup_action(name)
+                .and_then(|a| a.downcast::<gio::SimpleAction>().ok())
+            {
+                action.set_enabled(is_viewing);
+            }
         }
     }
 
@@ -356,8 +440,20 @@ impl JsonlensWindow {
         let imp = self.imp();
         if let Some(raw_view) = imp.raw_view.borrow().as_ref() {
             raw_view.set_text(text);
+            raw_view.parse_now();
         }
-        imp.window_title.set_subtitle(subtitle.unwrap_or(""));
+        let title = match subtitle {
+            Some(name) if !name.is_empty() => {
+                imp.window_title.set_subtitle(name);
+                format!("{name} — JsonLens")
+            }
+            _ => {
+                imp.window_title.set_subtitle("");
+                "JsonLens".to_string()
+            }
+        };
+        self.set_title(Some(&title));
+        imp.title_stack.set_visible_child_name("switcher");
         imp.content_stack.set_visible_child_name("viewer");
         self.update_document_actions();
     }
@@ -397,12 +493,16 @@ impl JsonlensWindow {
                 Ok(output) => {
                     if let Some(raw_view) = window.imp().raw_view.borrow().as_ref() {
                         raw_view.set_text(&output);
+                        raw_view.parse_now();
                     }
                 }
                 Err(err) => {
                     let message = format!("{}: {}", gettext("Invalid JSON"), err);
                     if let Some(raw_view) = window.imp().raw_view.borrow().as_ref() {
-                        raw_view.show_error(err);
+                        raw_view.show_error(err.clone());
+                    }
+                    if let Some(tree_view) = window.imp().tree_view.borrow().as_ref() {
+                        tree_view.set_invalid(&err);
                     }
                     window.show_toast(&message);
                 }

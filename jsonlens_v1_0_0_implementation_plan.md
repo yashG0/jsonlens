@@ -128,16 +128,16 @@ To handle multi-megabyte JSON files smoothly:
 
 ### Phase 3 — `v0.3.0`: Lazy Tree View
 **Goal:** Fast, collapsible tree exploration for deeply nested and large JSON documents.
-- [ ] Implement `JsonNodeObject` GObject subclass in `crates/jsonlens-ui/src/tree_view.rs`.
-- [ ] Implement lazy `gtk::TreeListModel` + `gtk::ListView` row factory with `gtk::TreeExpander`.
-- [ ] Add `adw::ViewSwitcher` in `adw::HeaderBar` to toggle between **Tree** and **Raw** views.
-- [ ] Add subtle, theme-aware CSS classes (`style.css`) for JSON types (`String`, `Number`, `Bool`, `Null`, keys, dim child counts).
-- [ ] Add right-click / popover context actions on tree rows:
+- [x] Implement `JsonNodeObject` GObject subclass in `crates/jsonlens-ui/src/tree_view.rs`.
+- [x] Implement lazy `gtk::TreeListModel` + `gtk::ListView` row factory with `gtk::TreeExpander`.
+- [x] Add `adw::ViewSwitcher` in `adw::HeaderBar` to toggle between **Tree** and **Raw** views.
+- [x] Add subtle, theme-aware CSS classes (`style.css`) for JSON types (`String`, `Number`, `Bool`, `Null`, keys, dim child counts).
+- [x] Add right-click / popover context actions on tree rows:
   - Copy Key
   - Copy Value (raw JSON)
   - Copy JSONPath (e.g., `$.data.items[0].id`)
   - Expand / Collapse Subtree
-- [ ] Synchronize edits/reformats between Raw View and Tree View cleanly.
+- [x] Synchronize edits/reformats between Raw View and Tree View cleanly.
 
 **Definition of Done:** Can switch seamlessly between Raw and Tree views, expand/collapse nodes lazily with smooth scrolling, and copy JSONPaths in one click.
 

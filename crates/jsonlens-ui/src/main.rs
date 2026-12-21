@@ -1,6 +1,7 @@
 mod app;
 mod config;
 mod raw_view;
+mod tree_view;
 mod window;
 
 use std::io::{self, IsTerminal, Read};

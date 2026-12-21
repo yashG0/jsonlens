@@ -5,13 +5,14 @@ use std::time::Duration;
 use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::{gdk, gio, glib};
-use jsonlens_core::JsonError;
+use jsonlens_core::{JsonError, JsonValue};
 use sourceview5::prelude::*;
 
 const VALIDATION_DEBOUNCE: Duration = Duration::from_millis(180);
 
+pub type ParsedCallback = Rc<dyn Fn(Option<Result<Rc<JsonValue>, JsonError>>)>;
+
 /// Syntax-highlighted JSON viewer/editor with async validation banner and search bar.
-#[derive(Debug)]
 pub struct RawView {
     container: gtk::Box,
     error_banner: adw::Banner,
@@ -25,6 +26,7 @@ pub struct RawView {
     current_error: Rc<RefCell<Option<JsonError>>>,
     validation_gen: Rc<Cell<u64>>,
     pending_timeout: Rc<RefCell<Option<glib::SourceId>>>,
+    on_parsed: Rc<RefCell<Option<ParsedCallback>>>,
     _dark_handler_id: Option<glib::SignalHandlerId>,
 }
 
@@ -162,6 +164,7 @@ impl RawView {
         let current_error: Rc<RefCell<Option<JsonError>>> = Rc::new(RefCell::new(None));
         let validation_gen = Rc::new(Cell::new(0u64));
         let pending_timeout: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
+        let on_parsed: Rc<RefCell<Option<ParsedCallback>>> = Rc::new(RefCell::new(None));
 
         let raw_view = Self {
             container,
@@ -176,6 +179,7 @@ impl RawView {
             current_error,
             validation_gen,
             pending_timeout,
+            on_parsed,
             _dark_handler_id: Some(dark_handler_id),
         };
 
@@ -212,6 +216,7 @@ impl RawView {
             let current_error = Rc::clone(&self.current_error);
             let validation_gen = Rc::clone(&self.validation_gen);
             let pending_timeout = Rc::clone(&self.pending_timeout);
+            let on_parsed = Rc::clone(&self.on_parsed);
 
             self.buffer.connect_changed(move |_| {
                 Self::schedule_validation(
@@ -220,6 +225,7 @@ impl RawView {
                     &current_error,
                     &validation_gen,
                     &pending_timeout,
+                    &on_parsed,
                 );
             });
         }
@@ -443,6 +449,7 @@ impl RawView {
         current_error: &Rc<RefCell<Option<JsonError>>>,
         validation_gen: &Rc<Cell<u64>>,
         pending_timeout: &Rc<RefCell<Option<glib::SourceId>>>,
+        on_parsed: &Rc<RefCell<Option<ParsedCallback>>>,
     ) {
         if let Some(source_id) = pending_timeout.borrow_mut().take() {
             source_id.remove();
@@ -456,62 +463,89 @@ impl RawView {
         let current_error = Rc::clone(current_error);
         let validation_gen = Rc::clone(validation_gen);
         let pending_timeout_ref = Rc::clone(pending_timeout);
+        let on_parsed = Rc::clone(on_parsed);
 
         let source_id = glib::timeout_add_local_once(VALIDATION_DEBOUNCE, move || {
             pending_timeout_ref.borrow_mut().take();
-
-            let Some(buffer) = buffer_weak.upgrade() else {
-                return;
-            };
-            let start = buffer.start_iter();
-            let end = buffer.end_iter();
-            let text = buffer.text(&start, &end, false).to_string();
-
-            if text.trim().is_empty() {
-                current_error.borrow_mut().take();
-                if let Some(banner) = banner_weak.upgrade() {
-                    banner.set_revealed(false);
-                }
-                return;
-            }
-
-            let banner_weak = banner_weak.clone();
-            let current_error = Rc::clone(&current_error);
-            let validation_gen = Rc::clone(&validation_gen);
-
-            glib::spawn_future_local(async move {
-                let result =
-                    gio::spawn_blocking(move || jsonlens_core::validate_json(&text)).await;
-
-                // Discard stale results from earlier edits.
-                if validation_gen.get() != next_gen {
-                    return;
-                }
-
-                let Ok(validation) = result else {
-                    return;
-                };
-
-                match validation {
-                    Ok(()) => {
-                        current_error.borrow_mut().take();
-                        if let Some(banner) = banner_weak.upgrade() {
-                            banner.set_revealed(false);
-                        }
-                    }
-                    Err(err) => {
-                        let title = err.to_string();
-                        current_error.borrow_mut().replace(err);
-                        if let Some(banner) = banner_weak.upgrade() {
-                            banner.set_title(&title);
-                            banner.set_revealed(true);
-                        }
-                    }
-                }
-            });
+            Self::run_validation_now(
+                &buffer_weak,
+                &banner_weak,
+                &current_error,
+                &validation_gen,
+                next_gen,
+                &on_parsed,
+            );
         });
 
         pending_timeout.borrow_mut().replace(source_id);
+    }
+
+    fn run_validation_now(
+        buffer_weak: &glib::WeakRef<sourceview5::Buffer>,
+        banner_weak: &glib::WeakRef<adw::Banner>,
+        current_error: &Rc<RefCell<Option<JsonError>>>,
+        validation_gen: &Rc<Cell<u64>>,
+        expected_gen: u64,
+        on_parsed: &Rc<RefCell<Option<ParsedCallback>>>,
+    ) {
+        let Some(buffer) = buffer_weak.upgrade() else {
+            return;
+        };
+        let start = buffer.start_iter();
+        let end = buffer.end_iter();
+        let text = buffer.text(&start, &end, false).to_string();
+
+        if text.trim().is_empty() {
+            current_error.borrow_mut().take();
+            if let Some(banner) = banner_weak.upgrade() {
+                banner.set_revealed(false);
+            }
+            if let Some(cb) = on_parsed.borrow().as_ref() {
+                cb(None);
+            }
+            return;
+        }
+
+        let banner_weak = banner_weak.clone();
+        let current_error = Rc::clone(current_error);
+        let validation_gen = Rc::clone(validation_gen);
+        let on_parsed = Rc::clone(on_parsed);
+
+        glib::spawn_future_local(async move {
+            let result = gio::spawn_blocking(move || jsonlens_core::parse_json(&text)).await;
+
+            // Discard stale results from earlier edits.
+            if validation_gen.get() != expected_gen {
+                return;
+            }
+
+            let Ok(parsed) = result else {
+                return;
+            };
+
+            match parsed {
+                Ok(value) => {
+                    current_error.borrow_mut().take();
+                    if let Some(banner) = banner_weak.upgrade() {
+                        banner.set_revealed(false);
+                    }
+                    if let Some(cb) = on_parsed.borrow().as_ref() {
+                        cb(Some(Ok(Rc::new(value))));
+                    }
+                }
+                Err(err) => {
+                    let title = err.to_string();
+                    current_error.borrow_mut().replace(err.clone());
+                    if let Some(banner) = banner_weak.upgrade() {
+                        banner.set_title(&title);
+                        banner.set_revealed(true);
+                    }
+                    if let Some(cb) = on_parsed.borrow().as_ref() {
+                        cb(Some(Err(err)));
+                    }
+                }
+            }
+        });
     }
 
     fn scroll_to_error(view: &sourceview5::View, buffer: &sourceview5::Buffer, err: &JsonError) {
@@ -648,6 +682,27 @@ impl RawView {
 
     pub fn is_empty(&self) -> bool {
         self.buffer.char_count() == 0
+    }
+
+    pub fn set_on_parsed(&self, callback: ParsedCallback) {
+        self.on_parsed.replace(Some(callback));
+    }
+
+    pub fn parse_now(&self) {
+        if let Some(source_id) = self.pending_timeout.borrow_mut().take() {
+            source_id.remove();
+        }
+        let next_gen = self.validation_gen.get().wrapping_add(1);
+        self.validation_gen.set(next_gen);
+
+        Self::run_validation_now(
+            &self.buffer.downgrade(),
+            &self.error_banner.downgrade(),
+            &self.current_error,
+            &self.validation_gen,
+            next_gen,
+            &self.on_parsed,
+        );
     }
 
     pub fn show_error(&self, err: JsonError) {
