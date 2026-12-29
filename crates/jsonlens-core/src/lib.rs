@@ -2,6 +2,7 @@ pub mod format;
 pub mod parser;
 pub mod query;
 pub mod search;
+pub mod spans;
 pub mod tree;
 
 pub use format::{
@@ -17,3 +18,4 @@ pub use search::{
     DEFAULT_MAX_TREE_MATCHES,
 };
 pub use serde_json::Value as JsonValue;
+pub use spans::{byte_offset_to_line_col, line_col_to_byte_offset, SourceSpan, SpanIndex};
