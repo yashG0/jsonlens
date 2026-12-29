@@ -1,52 +1,100 @@
+<div align="center">
+
+<img src="data/icons/hicolor/scalable/apps/me.yashgaurkar.JsonLens.svg" width="112" height="112" alt="JsonLens Logo" />
+
 # JsonLens
 
-A fast, native GNOME JSON viewer, formatter, and inspector built with **Rust**, **GTK4**, **Libadwaita**, and **GtkSourceView 5**.
+**A fast, native GNOME JSON viewer, formatter, and inspector.**
 
-- **App ID:** `me.yashgaurkar.JsonLens`
-- **Version:** `1.0.0`
-- **License:** GPL-3.0-or-later
+Built with **Rust**, **GTK4**, **Libadwaita**, and **GtkSourceView 5**.
+
+[![Release](https://img.shields.io/github/v/tag/yashG0/jsonlens?label=version&color=3584e4)](https://github.com/yashG0/jsonlens/tags)
+[![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](COPYING)
+[![Rust](https://img.shields.io/badge/Rust-2021-orange.svg?logo=rust&logoColor=white)](https://www.rust-lang.org/)
+[![GTK4 / Libadwaita](https://img.shields.io/badge/GNOME-GTK4%20%7C%20Libadwaita-4a86cf.svg?logo=gnome&logoColor=white)](https://libadwaita.org/)
+
+<p>
+  <a href="#features">Features</a> ·
+  <a href="#cli--piping">CLI &amp; Piping</a> ·
+  <a href="#keyboard-shortcuts">Shortcuts</a> ·
+  <a href="#build--install">Build &amp; Install</a> ·
+  <a href="#architecture">Architecture</a> ·
+  <a href="#license">License</a>
+</p>
+
+</div>
+
+---
+
+## Overview
+
+**JsonLens** (`me.yashgaurkar.JsonLens`) is a lightweight desktop app designed for the GNOME Human Interface Guidelines. It keeps UI chrome quiet until you load a document, parses multi-megabyte JSON off the main thread, and lets you switch effortlessly between a lazy collapsible **Tree View** and a syntax-highlighted **Raw View**.
 
 ## Features
 
-- **Lazy Tree View:** Smoothly explores large and deeply nested JSON documents using `GtkTreeListModel` + `GtkListView`, materializing children only on expand.
-- **Syntax-Highlighted Raw View:** Powered by GtkSourceView 5 with line numbers, auto-indent, and automatic `Adwaita` / `Adwaita-dark` theme syncing.
-- **Off-Thread Validation & Jump to Error:** Parses off the main thread (`gio::spawn_blocking`) and reveals an `AdwBanner` with exact `line:column` error jumping.
-- **Search & Live JSONPath Filtering:** Regex/case-sensitive search (`Ctrl+F`) plus a collapsible bottom JSONPath query bar (`Ctrl+L`) supporting dot/bracket access, negative indices, slices, wildcards, recursive descent (`..`), and filter predicates (`[?@.price < 30 && @.active == true]`).
-- **Multi-Tab Workflow:** `AdwTabView` with auto-hiding `AdwTabBar` (`Ctrl+T`, `Ctrl+W`) and a subtle bottom status bar reporting validity, file size, node/key counts, and parse duration.
-- **Zero-Friction Input:** Open file dialog, drag-and-drop, smart clipboard paste (`Ctrl+V`), CLI file arguments, and stdin piping (`curl ... | jsonlens`).
-- **Context Menu Copy Actions:** Right-click any tree node to copy Key, Value (raw JSON), or JSONPath, or expand/collapse subtrees.
+- **Lazy Tree Inspector** — Explores large and deeply nested documents using `GtkTreeListModel` + `GtkListView`, materializing child rows only on expand. Includes an interactive **Breadcrumb Strip** (`$` › `user` › `repos` › `[0]`) and theme-aware semantic colors.
+- **Syntax-Highlighted Raw Editor** — Powered by GtkSourceView 5 with line numbers, auto-indent, a subtle right-margin guide at column 100, and automatic `Adwaita` / `Adwaita-dark` scheme syncing.
+- **Off-Thread Validation & Error Jumping** — Debounced parsing runs on `gio::spawn_blocking` with no UI freezes. Invalid JSON displays an `AdwBanner` with exact `line:column` coordinates and a one-click **Jump to error** button.
+- **Search & Live JSONPath Filtering** — Case-sensitive and regex search (`Ctrl+F`) inside Raw View, plus a collapsible bottom **JSONPath Query Drawer** (`Ctrl+L`) supporting:
+  - Dot and bracket notation (`$.store.books`, `$["special-key"]`)
+  - Array indices, negative indices, and slices (`$[0]`, `$[-1]`, `$[0:3]`, `$[::2]`)
+  - Wildcards (`$.items[*].name`) and recursive descent (`$..id`)
+  - Filter predicates (`$.items[?@.price < 30 && @.active == true]`, existence `[?@.email]`)
+  - One-click **Copy Result** or **Open Filtered Result in New Tab**
+- **Native Multi-Tab & Adaptive Layout** — `AdwTabView` with an auto-hiding `AdwTabBar`, contextual header bar and status strip (hidden on the empty state), modified-tab dot indicator, and responsive narrow-window breakpoint (`max-width: 640sp`).
+- **Context Menu Actions** — Right-click any tree row to **Copy Key**, **Copy Value**, **Copy Path** (JSONPath), or **Expand / Collapse Subtree**.
+- **Developer Ergonomics** — Format / pretty-print (`Ctrl+Shift+F`) and minify (`Ctrl+Shift+M`) while preserving object key order, Save As, Reload from Disk, drag-and-drop, smart clipboard paste (`Ctrl+V`), CLI file arguments, and stdin piping.
+
+## CLI & Piping
+
+```bash
+# Open one or more files in tabs
+jsonlens config.json
+jsonlens first.json second.json
+
+# Pipe JSON directly from stdout
+curl -s https://api.github.com/repos/yashG0/jsonlens | jsonlens
+cat payload.json | jsonlens -
+```
 
 ## Keyboard Shortcuts
 
 | Shortcut | Action |
 | :--- | :--- |
-| `Ctrl+O` | Open JSON file |
-| `Ctrl+T` | New tab |
-| `Ctrl+W` | Close current tab |
-| `Ctrl+V` | Paste JSON from clipboard (when not typing) |
-| `Ctrl+1` / `Ctrl+2` | Switch to Tree / Raw view |
-| `Ctrl+F` | Toggle search bar |
-| `Ctrl+L` | Toggle JSONPath query bar |
-| `Ctrl+Shift+F` | Format / pretty-print JSON |
-| `Ctrl+Shift+M` | Minify JSON |
-| `Ctrl+?` | Show Keyboard Shortcuts dialog |
-| `Ctrl+Q` | Quit application |
+| <kbd>Ctrl</kbd>+<kbd>O</kbd> | Open JSON file |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> | Save As… |
+| <kbd>Ctrl</kbd>+<kbd>R</kbd> | Reload active file from disk |
+| <kbd>Ctrl</kbd>+<kbd>T</kbd> | New tab |
+| <kbd>Ctrl</kbd>+<kbd>W</kbd> | Close current tab |
+| <kbd>Ctrl</kbd>+<kbd>V</kbd> | Paste JSON from clipboard (when not typing) |
+| <kbd>Ctrl</kbd>+<kbd>1</kbd> / <kbd>Ctrl</kbd>+<kbd>2</kbd> | Switch to Tree / Raw view |
+| <kbd>Ctrl</kbd>+<kbd>F</kbd> | Toggle search bar (Raw View) |
+| <kbd>Ctrl</kbd>+<kbd>L</kbd> | Toggle JSONPath query drawer |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> | Format / pretty-print JSON |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd> | Minify JSON |
+| <kbd>Ctrl</kbd>+<kbd>?</kbd> | Show Keyboard Shortcuts dialog |
+| <kbd>Ctrl</kbd>+<kbd>Q</kbd> | Quit application |
 
-## Build & Test
+## Build & Install
 
-### Meson + Cargo
+### Prerequisites
+
+- Rust & Cargo (edition 2021)
+- Meson & Ninja
+- GTK `>= 4.16`
+- Libadwaita `>= 1.6`
+- GtkSourceView `>= 5.12`
+
+### Meson + Cargo (Local User Install)
 
 ```bash
-meson setup build --buildtype=release
+meson setup build --prefix="$HOME/.local" --buildtype=release
 meson compile -C build
-meson test -C build
+meson install -C build
+jsonlens
 ```
 
-### Core Library Tests & Benchmarks
-
-```bash
-cargo test -p jsonlens-core --release -- --nocapture
-```
+> Desktop integration registers MIME types `application/json`, `application/ld+json`, and `text/json` so **JsonLens** appears in your launcher and Nautilus **Open With…** menu.
 
 ### Flatpak
 
@@ -54,3 +102,60 @@ cargo test -p jsonlens-core --release -- --nocapture
 flatpak-builder --user --install --force-clean build-dir build-aux/me.yashgaurkar.JsonLens.json
 flatpak run me.yashgaurkar.JsonLens
 ```
+
+### Tests & Benchmarks
+
+```bash
+# Meson metadata validation (desktop, GSettings schema, AppStream)
+meson test -C build --print-errorlogs
+
+# Core library unit tests & large-fixture benchmarks (release)
+cargo test -p jsonlens-core --release -- --nocapture
+```
+
+> On a 1.92 MB fixture (200,005 nodes, 125,004 keys), `jsonlens-core` parses in **~38 ms** and evaluates a filter query (`$.items[?@.active == true].id`) in **~4.6 ms** in release mode.
+
+## Architecture
+
+Pure Rust JSON logic is isolated from GTK so it stays fast, portable, and independently testable:
+
+```text
+jsonlens/
+├── Cargo.toml                         # Workspace manifest (v1.1.0)
+├── meson.build                        # GNOME / Flatpak Meson entry point
+├── build-aux/
+│   └── me.yashgaurkar.JsonLens.json   # Flatpak manifest (GNOME Runtime 51)
+├── data/
+│   ├── icons/                         # Full-color SVG & symbolic icons
+│   ├── me.yashgaurkar.JsonLens.desktop.in
+│   ├── me.yashgaurkar.JsonLens.gschema.xml
+│   ├── me.yashgaurkar.JsonLens.metainfo.xml.in
+│   └── me.yashgaurkar.JsonLens.service.in
+└── crates/
+    ├── jsonlens-core/                 # Pure Rust (zero GTK dependencies)
+    │   ├── src/
+    │   │   ├── parser.rs              # Key-order-preserving parser, line:col errors & stats
+    │   │   ├── format.rs              # Pretty-print & minify
+    │   │   ├── tree.rs                # Lazy path resolution, previews & JSONPath builder
+    │   │   └── query.rs               # Zero-dependency JSONPath query engine
+    │   └── tests/performance.rs       # Large & deeply nested fixture benchmarks
+    └── jsonlens-ui/                   # GTK4 + Libadwaita + GtkSourceView 5 app
+        └── src/
+            ├── main.rs                # CLI args, stdin detection & GResource init
+            ├── app.rs                 # Actions, shortcuts, CSS & About dialog
+            ├── window.rs / window.ui  # Contextual HeaderBar, TabBar, breakpoint & status strip
+            ├── document_tab.rs        # Per-tab Empty / Tree / Raw stack & JSONPath drawer
+            ├── tree_view.rs           # JsonNodeObject, lazy ListView, breadcrumbs & context menu
+            ├── raw_view.rs            # GtkSourceView 5 editor, error banner & search bar
+            └── style.css              # Light / Dark Adwaita semantic theme tokens
+```
+
+## Contributing
+
+Bug reports, feature ideas, and pull requests are welcome at [github.com/yashG0/jsonlens/issues](https://github.com/yashG0/jsonlens/issues).
+
+Please run `cargo test -p jsonlens-core` and `meson test -C build` before submitting changes.
+
+## License
+
+JsonLens is licensed under the **GNU General Public License v3.0 or later** (`GPL-3.0-or-later`). See [COPYING](COPYING) for details.
