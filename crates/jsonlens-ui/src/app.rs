@@ -183,16 +183,55 @@ impl JsonlensApplication {
             .application_icon("me.yashgaurkar.JsonLens")
             .developer_name("Yash Gaurkar")
             .version(VERSION)
+            .release_notes_version(VERSION)
+            .release_notes(
+                "<p>Reliability, search, performance, and design polish release.</p>\
+                 <ul>\
+                 <li>Updated full-color and symbolic SVG application icons</li>\
+                 <li>Unsaved-changes confirmation dialogs for tab close, window close, quit, and reload</li>\
+                 <li>Cancellable lazy Tree View search for keys and scalar values (plain text &amp; regex)</li>\
+                 <li>Fixed collapsed JSONPath query drawer reserving blank vertical space</li>\
+                 <li>Hidden breadcrumb bar when only the root node is selected</li>\
+                 <li>Automatic syntax-highlighting pause for huge or single-line JSON files</li>\
+                 <li>UTF-8 BOM support across parsing, validation, formatting, and Tree View</li>\
+                 </ul>",
+            )
             .comments(gettext(
-                "Fast native GNOME JSON viewer, formatter, and inspector.",
+                "Fast native GNOME JSON viewer, formatter, and inspector built with Rust, GTK4, Libadwaita, and GtkSourceView 5.",
             ))
             .website("https://github.com/yashG0/jsonlens")
             .issue_url("https://github.com/yashG0/jsonlens/issues")
+            .support_url("https://github.com/yashG0/jsonlens/issues")
             .developers(vec!["Yash Gaurkar"])
+            .designers(vec!["Yash Gaurkar"])
             .translator_credits(gettext("translator-credits"))
             .copyright("© 2026 Yash Gaurkar")
             .license_type(gtk::License::Gpl30)
             .build();
+
+        about.add_link(
+            &gettext("Source Code"),
+            "https://github.com/yashG0/jsonlens",
+        );
+        about.add_link(
+            &gettext("Changelog"),
+            "https://github.com/yashG0/jsonlens/blob/main/CHANGELOG.md",
+        );
+        about.add_link(
+            &gettext("Documentation"),
+            "https://github.com/yashG0/jsonlens#readme",
+        );
+        about.add_acknowledgement_section(
+            Some(&gettext("Built With")),
+            &[
+                "Rust",
+                "GTK4",
+                "Libadwaita",
+                "GtkSourceView 5",
+                "serde_json",
+                "regex",
+            ],
+        );
 
         about.present(window.as_ref());
     }
