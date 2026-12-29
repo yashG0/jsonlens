@@ -1,0 +1,75 @@
+# Changelog
+
+All notable changes to **JsonLens** will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Changed
+- Contextual header bar on the empty state (hides Paste, Search, Query, Format/Minify, and Tree/Raw switcher until a document is loaded)
+- Auto-hiding `AdwTabBar` on fresh single-tab launch; slides in when opening a second tab or loading a document
+- Hidden bottom status bar on empty tabs
+- Refined empty-state `AdwStatusPage` with `96px` icon, concise subtitle, and **Open File…** / **Paste JSON** `.pill` buttons
+- Modernized `README.md` with logo, badges, CLI usage, and architecture overview
+
+### Fixed
+- `AdwBreakpoint` no longer conflicts with contextual `Format | Minify` visibility
+
+## [1.1.0] - 2026-12-21
+
+### Added
+- Interactive breadcrumb strip above the Tree View
+- **Save As…** (`Ctrl+Shift+S`), **Reload from Disk** (`Ctrl+R`), and **Copy Full Document** actions
+- Modified-tab dot indicator (`• `) for unsaved edits
+- Responsive `AdwBreakpoint` for narrow/half-screen tiled windows (`max-width: 640sp`)
+- Right-margin guide at column `100` in Raw View
+
+### Changed
+- Flush `AdwTabBar` under `AdwHeaderBar` and refined header bar grouping
+- Theme-aware Light/Dark Adwaita semantic JSON color tokens and neutral Tree View root row (`autoselect = false`)
+- Flat hairline status strip with `tabular-nums`
+- Replaced non-standard `funnel-symbolic` icon with standard Adwaita `find-location-symbolic`
+
+## [1.0.0] - 2026-12-21
+
+### Added
+- Custom full-color SVG and symbolic app icons
+- Complete `.desktop` MIME type registration (`application/json`, `application/ld+json`, `text/json`)
+- AppStream metainfo with branding colors and release notes
+- Enriched `AdwAboutDialog` and `AdwShortcutsDialog`
+- Finalized Flatpak manifest (`build-aux/me.yashgaurkar.JsonLens.json`) targeting GNOME Runtime `51`
+
+## [0.4.0] - 2026-12-21
+
+### Added
+- Zero-dependency JSONPath query engine (`jsonlens-core::query`)
+- Collapsible bottom JSONPath query drawer (`Ctrl+L`) with live evaluation, copy result, and open-in-new-tab
+- Multi-tab support with `AdwTabView` and `AdwTabBar` (`Ctrl+T`, `Ctrl+W`)
+- Bottom status bar showing validity, file size, node/key counts, and parse duration
+- Large (1.92 MB) and deeply nested (100-level) fixture performance tests
+
+## [0.3.0] - 2026-12-21
+
+### Added
+- Lazy `GtkTreeListModel` + `GtkListView` tree explorer with `JsonNodeObject`
+- `AdwViewSwitcher` toggling between **Tree** (`Ctrl+1`) and **Raw** (`Ctrl+2`) views
+- Right-click row context menu (Copy Key, Copy Value, Copy Path, Expand/Collapse Subtree)
+- Single off-thread parse synced between Raw and Tree views
+
+## [0.2.0] - 2026-12-21
+
+### Added
+- Off-thread JSON validation via `gio::spawn_blocking`
+- `AdwBanner` displaying exact `line:column` errors with **Jump to error**
+- Case-sensitive and regex search bar (`Ctrl+F`) backed by `sourceview5::SearchContext`
+- Smart clipboard paste (`Ctrl+V`), CLI file arguments, and stdin piping
+
+## [0.1.0] - 2026-12-21
+
+### Added
+- Cargo workspace split into `jsonlens-core` and `jsonlens-ui` with Meson build integration
+- `AdwStatusPage` empty state with file dialog and drag-and-drop
+- Syntax-highlighted GtkSourceView 5 raw JSON editor with automatic `Adwaita` / `Adwaita-dark` theme syncing
+- Key-order-preserving pretty-print and minify formatting

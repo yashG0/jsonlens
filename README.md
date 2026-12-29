@@ -8,6 +8,7 @@
 
 Built with **Rust**, **GTK4**, **Libadwaita**, and **GtkSourceView 5**.
 
+[![CI](https://github.com/yashG0/jsonlens/actions/workflows/ci.yml/badge.svg)](https://github.com/yashG0/jsonlens/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/tag/yashG0/jsonlens?label=version&color=3584e4)](https://github.com/yashG0/jsonlens/tags)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](COPYING)
 [![Rust](https://img.shields.io/badge/Rust-2021-orange.svg?logo=rust&logoColor=white)](https://www.rust-lang.org/)
@@ -152,9 +153,9 @@ jsonlens/
 
 ## Contributing
 
-Bug reports, feature ideas, and pull requests are welcome at [github.com/yashG0/jsonlens/issues](https://github.com/yashG0/jsonlens/issues).
+Bug reports, feature ideas, and pull requests are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, commit conventions, and PR guidelines, and [CHANGELOG.md](CHANGELOG.md) for release history.
 
-Please run `cargo test -p jsonlens-core` and `meson test -C build` before submitting changes.
+Design roadmaps are archived under [`docs/plans/`](docs/plans/).
 
 ## License
 
