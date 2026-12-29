@@ -9,7 +9,32 @@ use gtk::{gdk, gio, glib};
 use jsonlens_core::{DocumentStats, JsonError, JsonValue};
 use sourceview5::prelude::*;
 
-const VALIDATION_DEBOUNCE: Duration = Duration::from_millis(180);
+/// Above this document size, disable GtkSourceView syntax highlighting to prevent multi-second stalls.
+pub const MAX_HIGHLIGHT_BYTES: usize = 1_048_576;
+
+/// Above this single-line byte length, GtkSourceView 5 stalls for ~2s per buffer before aborting.
+pub const MAX_HIGHLIGHT_LINE_BYTES: usize = 100_000;
+
+/// Returns `false` for very large documents or minified single-line payloads where GtkSourceView 5
+/// syntax highlighting freezes the main thread.
+pub fn should_enable_highlighting(text: &str) -> bool {
+    if text.len() > MAX_HIGHLIGHT_BYTES {
+        return false;
+    }
+    text.split('\n')
+        .all(|line| line.len() <= MAX_HIGHLIGHT_LINE_BYTES)
+}
+
+/// Scales validation debounce delay proportionally to document size so large edits stay responsive.
+pub fn validation_debounce_for_len(char_len: usize) -> Duration {
+    if char_len > 2_000_000 {
+        Duration::from_millis(800)
+    } else if char_len > 500_000 {
+        Duration::from_millis(450)
+    } else {
+        Duration::from_millis(180)
+    }
+}
 
 pub type ParsedCallback = Rc<dyn Fn(Option<Result<(Arc<JsonValue>, DocumentStats), JsonError>>)>;
 
@@ -186,7 +211,13 @@ impl RawView {
             _dark_handler_id: Some(dark_handler_id),
         };
 
-        raw_view.wire_signals(&prev_button, &next_button, &case_toggle, &regex_toggle, &close_button);
+        raw_view.wire_signals(
+            &prev_button,
+            &next_button,
+            &case_toggle,
+            &regex_toggle,
+            &close_button,
+        );
         raw_view
     }
 
@@ -263,14 +294,7 @@ impl RawView {
                         }
                     } else {
                         let start = buffer.start_iter();
-                        Self::step_match(
-                            &view,
-                            &buffer,
-                            &context,
-                            &match_label,
-                            true,
-                            Some(start),
-                        );
+                        Self::step_match(&view, &buffer, &context, &match_label, true, Some(start));
                         if let Some(e) = entry_weak.upgrade() {
                             Self::update_entry_error_state(&e, &context);
                         }
@@ -284,31 +308,33 @@ impl RawView {
             let match_label_weak = self.match_label.downgrade();
             let buffer_weak = self.buffer.downgrade();
             let entry_weak = self.search_entry.downgrade();
-            self.search_context.connect_occurrences_count_notify(move |context| {
-                if let (Some(label), Some(buffer), Some(entry)) = (
-                    match_label_weak.upgrade(),
-                    buffer_weak.upgrade(),
-                    entry_weak.upgrade(),
-                ) {
-                    if entry.text().is_empty() {
-                        label.set_text("");
-                        entry.remove_css_class("error");
-                    } else {
-                        Self::update_match_label(&label, &buffer, context);
-                        Self::update_entry_error_state(&entry, context);
+            self.search_context
+                .connect_occurrences_count_notify(move |context| {
+                    if let (Some(label), Some(buffer), Some(entry)) = (
+                        match_label_weak.upgrade(),
+                        buffer_weak.upgrade(),
+                        entry_weak.upgrade(),
+                    ) {
+                        if entry.text().is_empty() {
+                            label.set_text("");
+                            entry.remove_css_class("error");
+                        } else {
+                            Self::update_match_label(&label, &buffer, context);
+                            Self::update_entry_error_state(&entry, context);
+                        }
                     }
-                }
-            });
+                });
         }
 
         // Regex error highlight.
         {
             let entry_weak = self.search_entry.downgrade();
-            self.search_context.connect_regex_error_notify(move |context| {
-                if let Some(entry) = entry_weak.upgrade() {
-                    Self::update_entry_error_state(&entry, context);
-                }
-            });
+            self.search_context
+                .connect_regex_error_notify(move |context| {
+                    if let Some(entry) = entry_weak.upgrade() {
+                        Self::update_entry_error_state(&entry, context);
+                    }
+                });
         }
 
         // Enter in search entry -> next match.
@@ -468,7 +494,12 @@ impl RawView {
         let pending_timeout_ref = Rc::clone(pending_timeout);
         let on_parsed = Rc::clone(on_parsed);
 
-        let source_id = glib::timeout_add_local_once(VALIDATION_DEBOUNCE, move || {
+        let debounce = buffer_weak
+            .upgrade()
+            .map(|b| validation_debounce_for_len(b.char_count() as usize))
+            .unwrap_or_else(|| Duration::from_millis(180));
+
+        let source_id = glib::timeout_add_local_once(debounce, move || {
             pending_timeout_ref.borrow_mut().take();
             Self::run_validation_now(
                 &buffer_weak,
@@ -640,8 +671,7 @@ impl RawView {
     }
 
     fn update_entry_error_state(entry: &gtk::SearchEntry, context: &sourceview5::SearchContext) {
-        let has_error =
-            context.regex_error().is_some() || context.occurrences_count() == 0;
+        let has_error = context.regex_error().is_some() || context.occurrences_count() == 0;
         if has_error {
             entry.add_css_class("error");
         } else {
@@ -675,13 +705,30 @@ impl RawView {
         self.buffer.text(&start, &end, false).to_string()
     }
 
-    pub fn set_text(&self, text: &str) {
+    /// Sets buffer text and automatically pauses syntax highlighting for huge or minified
+    /// single-line payloads to prevent GtkSourceView main-thread freezes.
+    /// Returns `true` if syntax highlighting is enabled for the new text.
+    pub fn set_text(&self, text: &str) -> bool {
+        let highlight = should_enable_highlighting(text);
+        self.buffer.set_highlight_syntax(highlight);
+
         self.buffer.begin_user_action();
         self.buffer.set_text(text);
         self.buffer.end_user_action();
 
         let start = self.buffer.start_iter();
         self.buffer.place_cursor(&start);
+        highlight
+    }
+
+    pub fn cancel_pending_validation(&self) {
+        if let Some(source_id) = self.pending_timeout.borrow_mut().take() {
+            source_id.remove();
+        }
+        self.validation_gen
+            .set(self.validation_gen.get().wrapping_add(1));
+        self.current_error.borrow_mut().take();
+        self.error_banner.set_revealed(false);
     }
 
     pub fn is_empty(&self) -> bool {
@@ -735,5 +782,37 @@ impl RawView {
 impl Default for RawView {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disables_highlighting_for_large_or_long_single_line_json() {
+        assert!(should_enable_highlighting(r#"{"small": true}"#));
+
+        let long_line = "x".repeat(MAX_HIGHLIGHT_LINE_BYTES + 1);
+        assert!(!should_enable_highlighting(&long_line));
+
+        let big_multiline = "a\n".repeat((MAX_HIGHLIGHT_BYTES / 2) + 10);
+        assert!(!should_enable_highlighting(&big_multiline));
+    }
+
+    #[test]
+    fn scales_validation_debounce_by_size() {
+        assert_eq!(
+            validation_debounce_for_len(1_000),
+            Duration::from_millis(180)
+        );
+        assert_eq!(
+            validation_debounce_for_len(600_000),
+            Duration::from_millis(450)
+        );
+        assert_eq!(
+            validation_debounce_for_len(3_000_000),
+            Duration::from_millis(800)
+        );
     }
 }

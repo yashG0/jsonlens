@@ -1,19 +1,22 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::glib::subclass::prelude::*;
 use gtk::{gdk, gio, glib, graphene};
 use jsonlens_core::tree::{
-    child_count, format_child_path_index, format_child_path_key, is_expandable, raw_value_json,
-    resolve_value, value_kind, value_preview, PathSegment, ValueKind,
+    child_count, child_index, format_child_path_index, format_child_path_key, is_expandable,
+    raw_value_json, resolve_value, value_kind, value_preview, PathSegment, ValueKind,
 };
-use jsonlens_core::{JsonError, JsonValue};
+use jsonlens_core::{JsonError, JsonValue, TreeMatch, TreeSearchOptions, DEFAULT_MAX_TREE_MATCHES};
 
 const MAX_EXPAND_NODES: usize = 1500;
+const TREE_SEARCH_DEBOUNCE: Duration = Duration::from_millis(150);
 const TYPE_CSS_CLASSES: &[&str] = &[
     "json-object",
     "json-array",
@@ -219,6 +222,183 @@ impl JsonNodeObject {
 
 type ToastCallback = Rc<dyn Fn(&str)>;
 
+struct TreeSearchState {
+    search_bar: gtk::SearchBar,
+    search_entry: gtk::SearchEntry,
+    match_label: gtk::Label,
+    case_toggle: gtk::ToggleButton,
+    regex_toggle: gtk::ToggleButton,
+    matches: Rc<RefCell<Vec<TreeMatch>>>,
+    current_idx: Rc<Cell<Option<usize>>>,
+    truncated: Rc<Cell<bool>>,
+    search_gen: Rc<Cell<u64>>,
+    cancel_flag: Rc<RefCell<Arc<AtomicBool>>>,
+    pending_timeout: Rc<RefCell<Option<glib::SourceId>>>,
+    current_doc: Rc<RefCell<Option<Arc<JsonValue>>>>,
+    tree_model: gtk::TreeListModel,
+    selection: gtk::SingleSelection,
+    list_view: gtk::ListView,
+}
+
+impl TreeSearchState {
+    fn cancel_in_flight(&self) {
+        if let Some(id) = self.pending_timeout.borrow_mut().take() {
+            id.remove();
+        }
+        self.cancel_flag.borrow().store(true, Ordering::Relaxed);
+        self.search_gen.set(self.search_gen.get().wrapping_add(1));
+    }
+
+    fn schedule_search(&self) {
+        self.cancel_in_flight();
+
+        let query = self.search_entry.text().to_string();
+        if query.is_empty() {
+            self.matches.borrow_mut().clear();
+            self.current_idx.set(None);
+            self.truncated.set(false);
+            self.match_label.set_text("");
+            self.search_entry.remove_css_class("error");
+            return;
+        }
+
+        let Some(doc) = self.current_doc.borrow().clone() else {
+            self.matches.borrow_mut().clear();
+            self.current_idx.set(None);
+            self.truncated.set(false);
+            self.match_label.set_text("");
+            return;
+        };
+
+        let expected_gen = self.search_gen.get();
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.cancel_flag.replace(Arc::clone(&cancel));
+
+        let opts = TreeSearchOptions {
+            query,
+            case_sensitive: self.case_toggle.is_active(),
+            regex: self.regex_toggle.is_active(),
+            match_keys: true,
+            match_values: true,
+        };
+
+        let matches_ref = Rc::clone(&self.matches);
+        let current_idx = Rc::clone(&self.current_idx);
+        let truncated_ref = Rc::clone(&self.truncated);
+        let search_gen = Rc::clone(&self.search_gen);
+        let pending_timeout = Rc::clone(&self.pending_timeout);
+        let label_weak = self.match_label.downgrade();
+        let entry_weak = self.search_entry.downgrade();
+        let tree_model = self.tree_model.clone();
+        let selection = self.selection.clone();
+        let list_view_weak = self.list_view.downgrade();
+        let doc_for_reveal = Arc::clone(&doc);
+
+        let source_id = glib::timeout_add_local_once(TREE_SEARCH_DEBOUNCE, move || {
+            pending_timeout.borrow_mut().take();
+            let doc_worker = Arc::clone(&doc);
+            let cancel_worker = Arc::clone(&cancel);
+
+            glib::spawn_future_local(async move {
+                let result = gio::spawn_blocking(move || {
+                    jsonlens_core::search_tree(
+                        &doc_worker,
+                        &opts,
+                        &cancel_worker,
+                        DEFAULT_MAX_TREE_MATCHES,
+                    )
+                })
+                .await;
+
+                if search_gen.get() != expected_gen {
+                    return;
+                }
+                let Ok(outcome) = result else {
+                    return;
+                };
+
+                match outcome {
+                    Ok(res) if res.cancelled => {}
+                    Ok(res) => {
+                        let total = res.matches.len();
+                        truncated_ref.set(res.truncated);
+                        matches_ref.replace(res.matches);
+
+                        if total == 0 {
+                            current_idx.set(None);
+                            if let Some(lbl) = label_weak.upgrade() {
+                                lbl.set_text(&gettext("No matches"));
+                            }
+                            if let Some(entry) = entry_weak.upgrade() {
+                                entry.add_css_class("error");
+                            }
+                        } else {
+                            if let Some(entry) = entry_weak.upgrade() {
+                                entry.remove_css_class("error");
+                            }
+                            current_idx.set(Some(0));
+                            if let Some(path) = matches_ref.borrow().first().map(|m| m.path.clone())
+                            {
+                                if let Some(lv) = list_view_weak.upgrade() {
+                                    reveal_and_select(
+                                        &tree_model,
+                                        &selection,
+                                        &lv,
+                                        &doc_for_reveal,
+                                        &path,
+                                    );
+                                }
+                            }
+                            if let Some(lbl) = label_weak.upgrade() {
+                                update_tree_match_label(&lbl, 0, total, res.truncated);
+                            }
+                        }
+                    }
+                    Err(_) => {
+                        matches_ref.borrow_mut().clear();
+                        current_idx.set(None);
+                        truncated_ref.set(false);
+                        if let Some(lbl) = label_weak.upgrade() {
+                            lbl.set_text(&gettext("Invalid regex"));
+                        }
+                        if let Some(entry) = entry_weak.upgrade() {
+                            entry.add_css_class("error");
+                        }
+                    }
+                }
+            });
+        });
+
+        self.pending_timeout.borrow_mut().replace(source_id);
+    }
+
+    fn step_match(&self, forward: bool) {
+        let total = self.matches.borrow().len();
+        if total == 0 {
+            return;
+        }
+        let next_idx = match self.current_idx.get() {
+            Some(cur) if forward => (cur + 1) % total,
+            Some(cur) => (cur + total - 1) % total,
+            None => 0,
+        };
+        self.current_idx.set(Some(next_idx));
+
+        let path_opt = self.matches.borrow().get(next_idx).map(|m| m.path.clone());
+        let doc_opt = self.current_doc.borrow().clone();
+        if let (Some(path), Some(doc)) = (path_opt, doc_opt) {
+            reveal_and_select(
+                &self.tree_model,
+                &self.selection,
+                &self.list_view,
+                &doc,
+                &path,
+            );
+        }
+        update_tree_match_label(&self.match_label, next_idx, total, self.truncated.get());
+    }
+}
+
 /// Lazy, collapsible JSON tree view backed by `GtkTreeListModel` + `GtkListView` with breadcrumbs.
 pub struct JsonTreeView {
     stack: gtk::Stack,
@@ -226,7 +406,9 @@ pub struct JsonTreeView {
     tree_model: gtk::TreeListModel,
     selection: gtk::SingleSelection,
     list_view: gtk::ListView,
+    breadcrumb_bar: Option<gtk::ScrolledWindow>,
     breadcrumb_box: Option<gtk::Box>,
+    search_state: Option<Rc<TreeSearchState>>,
     invalid_page: adw::StatusPage,
     popover: gtk::PopoverMenu,
 }
@@ -269,7 +451,7 @@ impl JsonTreeView {
             .model(&selection)
             .factory(&factory)
             .single_click_activate(false)
-            .vexpand(true)
+            .vexpand(show_breadcrumb)
             .hexpand(true)
             .css_classes(["json-tree-list"])
             .build();
@@ -427,10 +609,7 @@ impl JsonTreeView {
             expander.set_list_row(Some(&tree_row));
             expander.set_hide_expander(!node.is_expandable());
 
-            let Some(row_box) = expander
-                .child()
-                .and_then(|w| w.downcast::<gtk::Box>().ok())
-            else {
+            let Some(row_box) = expander.child().and_then(|w| w.downcast::<gtk::Box>().ok()) else {
                 return;
             };
             let Some(key_label) = row_box
@@ -477,17 +656,190 @@ impl JsonTreeView {
 
         let scrolled_window = gtk::ScrolledWindow::builder()
             .hexpand(true)
-            .vexpand(true)
+            .vexpand(show_breadcrumb)
             .child(&list_view)
             .build();
+        if !show_breadcrumb {
+            scrolled_window.set_min_content_height(96);
+            scrolled_window.set_max_content_height(190);
+            scrolled_window.set_propagate_natural_height(true);
+        }
 
         let tree_container = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .hexpand(true)
-            .vexpand(true)
+            .vexpand(show_breadcrumb)
             .build();
 
-        let breadcrumb_box = if show_breadcrumb {
+        let search_state = if show_breadcrumb {
+            let search_entry = gtk::SearchEntry::builder()
+                .placeholder_text(gettext("Find keys or values…"))
+                .hexpand(true)
+                .width_chars(24)
+                .build();
+
+            let match_label = gtk::Label::builder()
+                .css_classes(["dim-label", "numeric", "search-match-count"])
+                .xalign(0.5)
+                .build();
+
+            let prev_button = gtk::Button::builder()
+                .icon_name("go-up-symbolic")
+                .tooltip_text(gettext("Previous Match (Shift+Enter)"))
+                .build();
+            let next_button = gtk::Button::builder()
+                .icon_name("go-down-symbolic")
+                .tooltip_text(gettext("Next Match (Enter)"))
+                .build();
+            let nav_box = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .css_classes(["linked"])
+                .build();
+            nav_box.append(&prev_button);
+            nav_box.append(&next_button);
+
+            let case_toggle = gtk::ToggleButton::builder()
+                .label("Aa")
+                .tooltip_text(gettext("Match Case"))
+                .css_classes(["search-toggle-btn"])
+                .build();
+            let regex_toggle = gtk::ToggleButton::builder()
+                .label(".*")
+                .tooltip_text(gettext("Regular Expression"))
+                .css_classes(["search-toggle-btn"])
+                .build();
+            let toggles_box = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .css_classes(["linked"])
+                .build();
+            toggles_box.append(&case_toggle);
+            toggles_box.append(&regex_toggle);
+
+            let close_button = gtk::Button::builder()
+                .icon_name("window-close-symbolic")
+                .tooltip_text(gettext("Close Search (Escape)"))
+                .css_classes(["flat", "circular"])
+                .build();
+
+            let search_row = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(6)
+                .halign(gtk::Align::Center)
+                .build();
+            search_row.append(&search_entry);
+            search_row.append(&match_label);
+            search_row.append(&nav_box);
+            search_row.append(&toggles_box);
+            search_row.append(&close_button);
+
+            let search_bar = gtk::SearchBar::builder()
+                .child(&search_row)
+                .show_close_button(false)
+                .build();
+            search_bar.connect_entry(&search_entry);
+
+            tree_container.append(&search_bar);
+
+            let state = Rc::new(TreeSearchState {
+                search_bar,
+                search_entry,
+                match_label,
+                case_toggle,
+                regex_toggle,
+                matches: Rc::new(RefCell::new(Vec::new())),
+                current_idx: Rc::new(Cell::new(None)),
+                truncated: Rc::new(Cell::new(false)),
+                search_gen: Rc::new(Cell::new(0)),
+                cancel_flag: Rc::new(RefCell::new(Arc::new(AtomicBool::new(false)))),
+                pending_timeout: Rc::new(RefCell::new(None)),
+                current_doc: Rc::new(RefCell::new(None)),
+                tree_model: tree_model.clone(),
+                selection: selection.clone(),
+                list_view: list_view.clone(),
+            });
+
+            {
+                let st = Rc::clone(&state);
+                state
+                    .search_entry
+                    .connect_search_changed(move |_| st.schedule_search());
+            }
+            {
+                let st = Rc::clone(&state);
+                state
+                    .case_toggle
+                    .connect_toggled(move |_| st.schedule_search());
+            }
+            {
+                let st = Rc::clone(&state);
+                state
+                    .regex_toggle
+                    .connect_toggled(move |_| st.schedule_search());
+            }
+            {
+                let st = Rc::clone(&state);
+                state
+                    .search_entry
+                    .connect_activate(move |_| st.step_match(true));
+            }
+            {
+                let st = Rc::clone(&state);
+                prev_button.connect_clicked(move |_| st.step_match(false));
+            }
+            {
+                let st = Rc::clone(&state);
+                next_button.connect_clicked(move |_| st.step_match(true));
+            }
+            {
+                let st = Rc::clone(&state);
+                let lv_weak = list_view.downgrade();
+                close_button.connect_clicked(move |_| {
+                    st.cancel_in_flight();
+                    st.search_bar.set_search_mode(false);
+                    if let Some(lv) = lv_weak.upgrade() {
+                        lv.grab_focus();
+                    }
+                });
+            }
+            {
+                let key_controller = gtk::EventControllerKey::new();
+                let st = Rc::clone(&state);
+                let lv_weak = list_view.downgrade();
+                key_controller.connect_key_pressed(move |_, key, _, modifier| {
+                    let shift = modifier.contains(gdk::ModifierType::SHIFT_MASK);
+                    match key {
+                        gdk::Key::Escape => {
+                            st.cancel_in_flight();
+                            st.search_bar.set_search_mode(false);
+                            if let Some(lv) = lv_weak.upgrade() {
+                                lv.grab_focus();
+                            }
+                            glib::Propagation::Stop
+                        }
+                        gdk::Key::Return | gdk::Key::KP_Enter if shift => {
+                            st.step_match(false);
+                            glib::Propagation::Stop
+                        }
+                        gdk::Key::Up => {
+                            st.step_match(false);
+                            glib::Propagation::Stop
+                        }
+                        gdk::Key::Down => {
+                            st.step_match(true);
+                            glib::Propagation::Stop
+                        }
+                        _ => glib::Propagation::Proceed,
+                    }
+                });
+                state.search_entry.add_controller(key_controller);
+            }
+
+            Some(state)
+        } else {
+            None
+        };
+
+        let (breadcrumb_bar, breadcrumb_box) = if show_breadcrumb {
             let bc_box = gtk::Box::builder()
                 .orientation(gtk::Orientation::Horizontal)
                 .spacing(2)
@@ -498,28 +850,34 @@ impl JsonTreeView {
                 .vscrollbar_policy(gtk::PolicyType::Never)
                 .hscrollbar_policy(gtk::PolicyType::Automatic)
                 .hexpand(true)
+                .visible(false)
                 .css_classes(["breadcrumb-strip"])
                 .child(&bc_box)
                 .build();
 
             tree_container.append(&bc_scroll);
 
+            let bc_bar_weak = bc_scroll.downgrade();
             let bc_weak = bc_box.downgrade();
             let list_view_weak = list_view.downgrade();
             let selection_clone = selection.clone();
             selection.connect_selected_item_notify(move |sel| {
-                let (Some(bc), Some(lv)) = (bc_weak.upgrade(), list_view_weak.upgrade()) else {
+                let (Some(bar), Some(bc), Some(lv)) = (
+                    bc_bar_weak.upgrade(),
+                    bc_weak.upgrade(),
+                    list_view_weak.upgrade(),
+                ) else {
                     return;
                 };
                 let row = sel
                     .selected_item()
                     .and_then(|item| item.downcast::<gtk::TreeListRow>().ok());
-                Self::rebuild_breadcrumbs(&bc, row.as_ref(), &selection_clone, &lv);
+                Self::rebuild_breadcrumbs(&bar, &bc, row.as_ref(), &selection_clone, &lv);
             });
 
-            Some(bc_box)
+            (Some(bc_scroll), Some(bc_box))
         } else {
-            None
+            (None, None)
         };
 
         tree_container.append(&scrolled_window);
@@ -534,14 +892,16 @@ impl JsonTreeView {
         let invalid_page = adw::StatusPage::builder()
             .icon_name("dialog-warning-symbolic")
             .title(gettext("Invalid JSON"))
-            .description(gettext("Fix syntax errors in Raw View to explore the tree."))
+            .description(gettext(
+                "Fix syntax errors in Raw View to explore the tree.",
+            ))
             .child(&switch_button)
             .build();
 
         let stack = gtk::Stack::builder()
             .transition_type(gtk::StackTransitionType::Crossfade)
             .hexpand(true)
-            .vexpand(true)
+            .vexpand(show_breadcrumb)
             .build();
         stack.add_named(&tree_container, Some("tree"));
         stack.add_named(&invalid_page, Some("invalid"));
@@ -553,13 +913,16 @@ impl JsonTreeView {
             tree_model,
             selection,
             list_view,
+            breadcrumb_bar,
             breadcrumb_box,
+            search_state,
             invalid_page,
             popover,
         }
     }
 
     fn rebuild_breadcrumbs(
+        bar: &gtk::ScrolledWindow,
         container: &gtk::Box,
         selected_row: Option<&gtk::TreeListRow>,
         selection: &gtk::SingleSelection,
@@ -570,11 +933,7 @@ impl JsonTreeView {
         }
 
         let Some(row) = selected_row else {
-            let root_label = gtk::Label::builder()
-                .label("$")
-                .css_classes(["dim-label", "breadcrumb-btn"])
-                .build();
-            container.append(&root_label);
+            bar.set_visible(false);
             return;
         };
 
@@ -590,6 +949,14 @@ impl JsonTreeView {
             cursor = current.parent();
         }
         chain.reverse();
+
+        // Hide the breadcrumb strip when only the root "$" node is selected.
+        if chain.len() <= 1 {
+            bar.set_visible(false);
+            return;
+        }
+
+        bar.set_visible(true);
 
         let last_idx = chain.len().saturating_sub(1);
         for (idx, (label, pos)) in chain.into_iter().enumerate() {
@@ -631,7 +998,10 @@ impl JsonTreeView {
         menu.append_section(None, &copy_section);
 
         let tree_section = gio::Menu::new();
-        tree_section.append(Some(&gettext("Expand Subtree")), Some("tree.expand-subtree"));
+        tree_section.append(
+            Some(&gettext("Expand Subtree")),
+            Some("tree.expand-subtree"),
+        );
         tree_section.append(
             Some(&gettext("Collapse Subtree")),
             Some("tree.collapse-subtree"),
@@ -653,7 +1023,8 @@ impl JsonTreeView {
             let list_view_weak = list_view.downgrade();
             let on_toast = Rc::clone(on_toast);
             copy_key.connect_activate(move |_, _| {
-                if let (Some(node), Some(lv)) = (current_node(&context_row), list_view_weak.upgrade())
+                if let (Some(node), Some(lv)) =
+                    (current_node(&context_row), list_view_weak.upgrade())
                 {
                     let key = node.copy_key_text();
                     lv.clipboard().set_text(&key);
@@ -668,7 +1039,8 @@ impl JsonTreeView {
             let list_view_weak = list_view.downgrade();
             let on_toast = Rc::clone(on_toast);
             copy_value.connect_activate(move |_, _| {
-                if let (Some(node), Some(lv)) = (current_node(&context_row), list_view_weak.upgrade())
+                if let (Some(node), Some(lv)) =
+                    (current_node(&context_row), list_view_weak.upgrade())
                 {
                     if let Some(json) = node.raw_value_json() {
                         lv.clipboard().set_text(&json);
@@ -684,7 +1056,8 @@ impl JsonTreeView {
             let list_view_weak = list_view.downgrade();
             let on_toast = Rc::clone(on_toast);
             copy_path.connect_activate(move |_, _| {
-                if let (Some(node), Some(lv)) = (current_node(&context_row), list_view_weak.upgrade())
+                if let (Some(node), Some(lv)) =
+                    (current_node(&context_row), list_view_weak.upgrade())
                 {
                     let path = node.json_path();
                     lv.clipboard().set_text(&path);
@@ -735,8 +1108,39 @@ impl JsonTreeView {
         &self.list_view
     }
 
+    pub fn search_bar(&self) -> Option<&gtk::SearchBar> {
+        self.search_state.as_ref().map(|s| &s.search_bar)
+    }
+
+    pub fn is_search_active(&self) -> bool {
+        self.search_state
+            .as_ref()
+            .is_some_and(|s| s.search_bar.is_search_mode())
+    }
+
+    pub fn set_search_active(&self, active: bool) {
+        if let Some(ref st) = self.search_state {
+            st.search_bar.set_search_mode(active);
+            if active {
+                st.search_entry.grab_focus();
+                st.search_entry.select_region(0, -1);
+            } else {
+                st.cancel_in_flight();
+                self.list_view.grab_focus();
+            }
+        }
+    }
+
     /// Replaces the tree document lazily, expanding only the root level with no heavy tint.
     pub fn set_document(&self, doc: Arc<JsonValue>) {
+        if let Some(ref st) = self.search_state {
+            st.cancel_in_flight();
+            st.current_doc.replace(Some(Arc::clone(&doc)));
+            if st.search_bar.is_search_mode() && !st.search_entry.text().is_empty() {
+                st.schedule_search();
+            }
+        }
+
         let root_node = JsonNodeObject::new_root(doc);
         let existing = self.root_store.n_items();
         self.root_store.splice(0, existing, &[root_node]);
@@ -748,17 +1152,24 @@ impl JsonTreeView {
         }
 
         self.selection.set_selected(gtk::INVALID_LIST_POSITION);
-        if let Some(ref bc) = self.breadcrumb_box {
-            Self::rebuild_breadcrumbs(bc, None, &self.selection, &self.list_view);
+        if let (Some(ref bar), Some(ref bc)) = (&self.breadcrumb_bar, &self.breadcrumb_box) {
+            Self::rebuild_breadcrumbs(bar, bc, None, &self.selection, &self.list_view);
         }
         self.stack.set_visible_child_name("tree");
     }
 
     pub fn clear(&self) {
+        if let Some(ref st) = self.search_state {
+            st.cancel_in_flight();
+            st.current_doc.borrow_mut().take();
+            st.matches.borrow_mut().clear();
+            st.current_idx.set(None);
+            st.match_label.set_text("");
+        }
         self.root_store.remove_all();
         self.selection.set_selected(gtk::INVALID_LIST_POSITION);
-        if let Some(ref bc) = self.breadcrumb_box {
-            Self::rebuild_breadcrumbs(bc, None, &self.selection, &self.list_view);
+        if let (Some(ref bar), Some(ref bc)) = (&self.breadcrumb_bar, &self.breadcrumb_box) {
+            Self::rebuild_breadcrumbs(bar, bc, None, &self.selection, &self.list_view);
         }
         self.stack.set_visible_child_name("tree");
     }
@@ -777,6 +1188,55 @@ impl Drop for JsonTreeView {
     fn drop(&mut self) {
         self.popover.unparent();
     }
+}
+
+fn update_tree_match_label(label: &gtk::Label, idx: usize, total: usize, truncated: bool) {
+    let suffix = if truncated { "+" } else { "" };
+    label.set_text(&format!("{} / {total}{suffix}", idx + 1));
+}
+
+fn reveal_and_select(
+    tree_model: &gtk::TreeListModel,
+    selection: &gtk::SingleSelection,
+    list_view: &gtk::ListView,
+    root_doc: &JsonValue,
+    path: &[PathSegment],
+) {
+    let Some(mut current_row) = tree_model.child_row(0) else {
+        return;
+    };
+    let mut current_val = root_doc;
+
+    for segment in path {
+        if !current_row.is_expandable() {
+            return;
+        }
+        if !current_row.is_expanded() {
+            current_row.set_expanded(true);
+        }
+        let Some(idx) = child_index(current_val, segment) else {
+            return;
+        };
+        let Some(next_row) = current_row.child_row(idx as u32) else {
+            return;
+        };
+        let Some(next_val) = (match segment {
+            PathSegment::Key(key) => current_val.get(key.as_str()),
+            PathSegment::Index(i) => current_val.get(*i),
+        }) else {
+            return;
+        };
+        current_row = next_row;
+        current_val = next_val;
+    }
+
+    let pos = current_row.position();
+    selection.set_selected(pos);
+    list_view.scroll_to(
+        pos,
+        gtk::ListScrollFlags::FOCUS | gtk::ListScrollFlags::SELECT,
+        None,
+    );
 }
 
 fn current_node(context_row: &Rc<RefCell<Option<gtk::TreeListRow>>>) -> Option<JsonNodeObject> {

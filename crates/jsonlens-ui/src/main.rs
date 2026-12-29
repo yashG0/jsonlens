@@ -1,4 +1,5 @@
 mod app;
+mod close_guard;
 mod config;
 mod document_tab;
 mod raw_view;
@@ -19,14 +20,16 @@ fn read_stdin_if_piped(args: &[String]) -> (Option<String>, Vec<String>) {
     let skip_stdin = args.iter().skip(1).any(|a| {
         matches!(
             a.as_str(),
-            "--gapplication-service" | "-h" | "--help" | "--help-all" | "--help-gapplication" | "--version"
+            "--gapplication-service"
+                | "-h"
+                | "--help"
+                | "--help-all"
+                | "--help-gapplication"
+                | "--version"
         )
     });
     let explicit_stdin = args.iter().skip(1).any(|a| a == "-");
-    let has_positional_file = args
-        .iter()
-        .skip(1)
-        .any(|a| a != "-" && !a.starts_with('-'));
+    let has_positional_file = args.iter().skip(1).any(|a| a != "-" && !a.starts_with('-'));
 
     let filtered_args: Vec<String> = args
         .iter()

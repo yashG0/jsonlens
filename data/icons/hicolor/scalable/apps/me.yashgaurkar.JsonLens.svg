@@ -1,40 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
-  <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#1c71d8"/>
-      <stop offset="100%" stop-color="#1a5fb4"/>
-    </linearGradient>
-    <linearGradient id="edge" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#124584"/>
-      <stop offset="50%" stop-color="#1a5fb4"/>
-      <stop offset="100%" stop-color="#124584"/>
-    </linearGradient>
-    <linearGradient id="lens" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.98"/>
-      <stop offset="100%" stop-color="#dbeafe" stop-opacity="0.95"/>
-    </linearGradient>
-  </defs>
-
-  <!-- Subtle bottom bevel for GNOME HIG depth -->
-  <rect x="12" y="16" width="104" height="100" rx="24" ry="24" fill="url(#edge)"/>
-  <!-- Main squircle body -->
-  <rect x="12" y="12" width="104" height="98" rx="24" ry="24" fill="url(#bg)"/>
-  <!-- Top subtle highlight -->
-  <rect x="14" y="14" width="100" height="94" rx="22" ry="22" fill="none" stroke="#ffffff" stroke-opacity="0.16" stroke-width="2"/>
-
-  <!-- Left curly brace -->
-  <path d="M46 34 C38 34 36 39 36 46 L36 53 C36 58 32 61 27 61 C32 61 36 64 36 69 L36 76 C36 83 38 88 46 88"
-        fill="none" stroke="#ffffff" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/>
-
-  <!-- Right curly brace -->
-  <path d="M82 34 C90 34 92 39 92 46 L92 53 C92 58 96 61 101 61 C96 61 92 64 92 69 L92 76 C92 83 90 88 82 88"
-        fill="none" stroke="#ffffff" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/>
-
-  <!-- Magnifying glass lens in center -->
-  <circle cx="62" cy="59" r="13" fill="url(#lens)" fill-opacity="0.22" stroke="#8ff0a4" stroke-width="6"/>
-  <line x1="71.5" y1="68.5" x2="80.5" y2="77.5" stroke="#8ff0a4" stroke-width="6" stroke-linecap="round"/>
-
-  <!-- Inner JSON dot accent -->
-  <circle cx="62" cy="59" r="3.5" fill="#f9f06b"/>
+  <rect x="8" y="14" width="104" height="104" rx="18" fill="#1a5fb4"/>
+  <rect x="8" y="8" width="104" height="104" rx="18" fill="#3584e4"/>
+  <path fill="none" stroke-linecap="round" stroke-linejoin="round" stroke="#ffffff" stroke-width="8" d="M38 30C28 30 30 40 30 47S28 56 21 58C28 60 30 62 30 69S28 86 38 86 M80 30C90 30 88 40 88 47S90 56 97 58C90 60 88 62 88 69S90 86 80 86"/>
+  <path fill="none" stroke-linecap="round" stroke-linejoin="round" stroke="#5e5c64" stroke-width="15" d="M82 87L111 116"/>
+  <circle cx="64" cy="69" r="29" fill="#77767b"/>
+  <circle cx="64" cy="66" r="29" fill="#deddda"/>
+  <circle cx="64" cy="66" r="22" fill="#f6f5f4"/>
+  <circle cx="52" cy="66" r="4.5" fill="#e66100"/>
+  <circle cx="64" cy="66" r="4.5" fill="#26a269"/>
+  <circle cx="76" cy="66" r="4.5" fill="#813d9c"/>
 </svg>

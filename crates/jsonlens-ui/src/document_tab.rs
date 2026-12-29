@@ -8,6 +8,7 @@ use gettextrs::gettext;
 use gtk::{gdk, gio, glib};
 use jsonlens_core::{DocumentStats, JsonError, JsonValue};
 
+use crate::close_guard::should_mark_clean_after_save;
 use crate::raw_view::RawView;
 use crate::tree_view::JsonTreeView;
 
@@ -46,6 +47,7 @@ pub struct DocumentTab {
     title: RefCell<String>,
     file_path: RefCell<Option<String>>,
     is_modified: Cell<bool>,
+    edit_revision: Cell<u64>,
     suppress_modified: Cell<bool>,
     on_state_changed: Rc<dyn Fn()>,
     on_toast: Rc<dyn Fn(&str)>,
@@ -119,7 +121,9 @@ impl DocumentTab {
 
         // Collapsible bottom JSONPath query drawer.
         let query_entry = gtk::Entry::builder()
-            .placeholder_text(gettext("JSONPath filter, e.g. $.items[?@.active == true].id"))
+            .placeholder_text(gettext(
+                "JSONPath filter, e.g. $.items[?@.active == true].id",
+            ))
             .hexpand(true)
             .css_classes(["query-entry"])
             .build();
@@ -165,10 +169,11 @@ impl DocumentTab {
         query_bar.append(&close_query_btn);
 
         let query_tree_view = JsonTreeView::new_compact(Rc::clone(&on_toast));
-        query_tree_view.widget().set_height_request(190);
+        query_tree_view.widget().set_vexpand(false);
 
         let drawer_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
+            .vexpand(false)
             .css_classes(["query-drawer"])
             .build();
         drawer_box.append(&query_bar);
@@ -177,6 +182,7 @@ impl DocumentTab {
         let query_revealer = gtk::Revealer::builder()
             .transition_type(gtk::RevealerTransitionType::SlideUp)
             .reveal_child(false)
+            .vexpand(false)
             .child(&drawer_box)
             .build();
 
@@ -213,6 +219,7 @@ impl DocumentTab {
             title: RefCell::new(gettext("Untitled")),
             file_path: RefCell::new(None),
             is_modified: Cell::new(false),
+            edit_revision: Cell::new(0),
             suppress_modified: Cell::new(false),
             on_state_changed,
             on_toast,
@@ -266,9 +273,7 @@ impl DocumentTab {
             let on_toast = Rc::clone(&self.on_toast);
             let btn_weak = copy_result_btn.downgrade();
             copy_result_btn.connect_clicked(move |_| {
-                if let (Some(json), Some(btn)) =
-                    (last_json.borrow().clone(), btn_weak.upgrade())
-                {
+                if let (Some(json), Some(btn)) = (last_json.borrow().clone(), btn_weak.upgrade()) {
                     btn.clipboard().set_text(&json);
                     on_toast(&gettext("Copied query result"));
                 }
@@ -330,6 +335,8 @@ impl DocumentTab {
         self_rc.raw_view.buffer().connect_changed(move |_| {
             if let Some(tab) = tab_weak.upgrade() {
                 if !tab.suppress_modified.get() && tab.is_viewing() {
+                    tab.edit_revision
+                        .set(tab.edit_revision.get().wrapping_add(1));
                     tab.is_modified.set(true);
                 }
                 (tab.on_state_changed)();
@@ -355,6 +362,24 @@ impl DocumentTab {
             .raw_view
             .search_bar()
             .connect_search_mode_enabled_notify(move |_| {
+                if let Some(tab) = tab_weak.upgrade() {
+                    (tab.on_state_changed)();
+                }
+            });
+
+        if let Some(tree_search_bar) = self_rc.tree_view.search_bar() {
+            let tab_weak = Rc::downgrade(self_rc);
+            tree_search_bar.connect_search_mode_enabled_notify(move |_| {
+                if let Some(tab) = tab_weak.upgrade() {
+                    (tab.on_state_changed)();
+                }
+            });
+        }
+
+        let tab_weak = Rc::downgrade(self_rc);
+        self_rc
+            .view_stack
+            .connect_visible_child_name_notify(move |_| {
                 if let Some(tab) = tab_weak.upgrade() {
                     (tab.on_state_changed)();
                 }
@@ -514,19 +539,35 @@ impl DocumentTab {
         self.is_modified.get()
     }
 
+    pub fn edit_revision(&self) -> u64 {
+        self.edit_revision.get()
+    }
+
     pub fn raw_text(&self) -> String {
         self.raw_view.text()
     }
 
-    pub fn mark_saved(&self, title: Option<&str>, file_path: Option<String>) {
+    /// Updates saved metadata and clears the modified flag only if no edits
+    /// happened after `saved_revision` was captured.
+    /// Returns `true` if the tab is clean after the save.
+    pub fn mark_saved_if_revision(
+        &self,
+        saved_revision: u64,
+        title: Option<&str>,
+        file_path: Option<String>,
+    ) -> bool {
         if let Some(name) = title.filter(|t| !t.is_empty()) {
             self.title.replace(name.to_owned());
         }
         if file_path.is_some() {
             self.file_path.replace(file_path);
         }
-        self.is_modified.set(false);
+        let clean = should_mark_clean_after_save(saved_revision, self.edit_revision.get());
+        if clean {
+            self.is_modified.set(false);
+        }
         (self.on_state_changed)();
+        clean
     }
 
     pub fn is_empty(&self) -> bool {
@@ -542,7 +583,11 @@ impl DocumentTab {
     }
 
     pub fn is_search_active(&self) -> bool {
-        self.raw_view.search_bar().is_search_mode()
+        if self.view_stack.visible_child_name().as_deref() == Some("tree") {
+            self.tree_view.is_search_active()
+        } else {
+            self.raw_view.search_bar().is_search_mode()
+        }
     }
 
     pub fn is_query_active(&self) -> bool {
@@ -550,10 +595,11 @@ impl DocumentTab {
     }
 
     pub fn set_search_active(&self, active: bool) {
-        if active && self.view_stack.visible_child_name().as_deref() != Some("raw") {
-            self.view_stack.set_visible_child_name("raw");
+        if self.view_stack.visible_child_name().as_deref() == Some("tree") {
+            self.tree_view.set_search_active(active);
+        } else {
+            self.raw_view.set_search_active(active);
         }
-        self.raw_view.set_search_active(active);
     }
 
     pub fn set_query_active(&self, active: bool) {
@@ -575,8 +621,10 @@ impl DocumentTab {
 
     pub fn load_text(&self, text: &str, title: Option<&str>, file_path: Option<String>) {
         self.suppress_modified.set(true);
-        self.raw_view.set_text(text);
+        let highlighted = self.raw_view.set_text(text);
         self.suppress_modified.set(false);
+        self.edit_revision
+            .set(self.edit_revision.get().wrapping_add(1));
         self.is_modified.set(false);
         self.raw_view.parse_now();
         let display_title = title
@@ -586,6 +634,26 @@ impl DocumentTab {
         self.title.replace(display_title);
         self.file_path.replace(file_path);
         self.content_stack.set_visible_child_name("viewer");
+        if !highlighted {
+            (self.on_toast)(&gettext(
+                "Syntax highlighting paused for large or long-line JSON",
+            ));
+        }
+        (self.on_state_changed)();
+    }
+
+    /// Replaces the raw text with an already-parsed formatted/minified result to avoid re-parsing.
+    pub fn apply_formatted(&self, text: &str, doc: Arc<JsonValue>, stats: DocumentStats) {
+        let highlighted = self.raw_view.set_text(text);
+        self.raw_view.cancel_pending_validation();
+        self.current_doc.borrow_mut().replace(Arc::clone(&doc));
+        self.doc_state.replace(DocState::Valid(stats));
+        self.tree_view.set_document(doc);
+        if !highlighted {
+            (self.on_toast)(&gettext(
+                "Syntax highlighting paused for large or long-line JSON",
+            ));
+        }
         (self.on_state_changed)();
     }
 

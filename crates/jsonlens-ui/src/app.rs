@@ -99,7 +99,7 @@ impl JsonlensApplication {
 
     fn setup_gactions(&self) {
         let quit_action = gio::ActionEntry::builder("quit")
-            .activate(move |app: &Self, _, _| app.quit())
+            .activate(move |app: &Self, _, _| app.request_quit())
             .build();
         let shortcuts_action = gio::ActionEntry::builder("shortcuts")
             .activate(move |app: &Self, _, _| app.show_shortcuts())
@@ -108,6 +108,34 @@ impl JsonlensApplication {
             .activate(move |app: &Self, _, _| app.show_about())
             .build();
         self.add_action_entries([quit_action, shortcuts_action, about_action]);
+    }
+
+    fn request_quit(&self) {
+        let windows: Vec<JsonlensWindow> = self
+            .windows()
+            .into_iter()
+            .filter_map(|w| w.downcast::<JsonlensWindow>().ok())
+            .collect();
+
+        if windows.is_empty() {
+            self.quit();
+            return;
+        }
+
+        let app_weak = self.downgrade();
+        glib::spawn_future_local(async move {
+            for window in &windows {
+                if !window.confirm_close_all_tabs().await {
+                    return;
+                }
+            }
+            if let Some(app) = app_weak.upgrade() {
+                for window in &windows {
+                    window.allow_close_without_prompt();
+                }
+                app.quit();
+            }
+        });
     }
 
     fn setup_accels(&self) {
@@ -161,7 +189,7 @@ impl JsonlensApplication {
             .website("https://github.com/yashG0/jsonlens")
             .issue_url("https://github.com/yashG0/jsonlens/issues")
             .developers(vec!["Yash Gaurkar"])
-            .translator_credits(&gettext("translator-credits"))
+            .translator_credits(gettext("translator-credits"))
             .copyright("© 2026 Yash Gaurkar")
             .license_type(gtk::License::Gpl30)
             .build();

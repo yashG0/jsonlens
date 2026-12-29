@@ -7,6 +7,9 @@ use gettextrs::gettext;
 use gtk::{gdk, gio, glib};
 use jsonlens_core::{format_bytes, format_duration};
 
+use crate::close_guard::{
+    reload_needs_confirmation, CloseChoice, ClosePlan, PromptStep, TabCloseEntry,
+};
 use crate::document_tab::{DocState, DocumentTab, TabCallbacks};
 
 mod imp {
@@ -46,6 +49,8 @@ mod imp {
 
         pub tabs: RefCell<Vec<(adw::TabPage, Rc<DocumentTab>)>>,
         pub is_narrow: Cell<bool>,
+        pub is_closing: Cell<bool>,
+        pub force_close: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -81,7 +86,33 @@ mod imp {
     }
 
     impl WidgetImpl for JsonlensWindow {}
-    impl WindowImpl for JsonlensWindow {}
+    impl WindowImpl for JsonlensWindow {
+        fn close_request(&self) -> glib::Propagation {
+            if self.force_close.get() {
+                return glib::Propagation::Proceed;
+            }
+            if self.is_closing.get() {
+                return glib::Propagation::Stop;
+            }
+
+            let window = self.obj();
+            if !window.has_modified_tabs() {
+                return glib::Propagation::Proceed;
+            }
+
+            let obj_weak = window.downgrade();
+            glib::spawn_future_local(async move {
+                let Some(window) = obj_weak.upgrade() else {
+                    return;
+                };
+                if window.confirm_close_all_tabs().await {
+                    window.allow_close_without_prompt();
+                    window.close();
+                }
+            });
+            glib::Propagation::Stop
+        }
+    }
     impl ApplicationWindowImpl for JsonlensWindow {}
     impl AdwApplicationWindowImpl for JsonlensWindow {}
 }
@@ -255,11 +286,51 @@ impl JsonlensWindow {
 
         {
             let obj_weak = self.downgrade();
-            imp.tab_view.connect_close_page(move |_, page| {
-                if let Some(window) = obj_weak.upgrade() {
+            imp.tab_view.connect_close_page(move |tab_view, page| {
+                let Some(window) = obj_weak.upgrade() else {
+                    return glib::Propagation::Proceed;
+                };
+                let tab_opt = window
+                    .imp()
+                    .tabs
+                    .borrow()
+                    .iter()
+                    .find(|(p, _)| p == page)
+                    .map(|(_, t)| Rc::clone(t));
+
+                let Some(tab) = tab_opt else {
+                    return glib::Propagation::Proceed;
+                };
+
+                if !tab.is_modified() {
                     window.imp().tabs.borrow_mut().retain(|(p, _)| p != page);
+                    return glib::Propagation::Proceed;
                 }
-                glib::Propagation::Proceed
+
+                // Wait for async user decision before calling close_page_finish().
+                let tab_view = tab_view.clone();
+                let page = page.clone();
+                let obj_weak = window.downgrade();
+                glib::spawn_future_local(async move {
+                    let Some(window) = obj_weak.upgrade() else {
+                        tab_view.close_page_finish(&page, false);
+                        return;
+                    };
+
+                    let choice = window.prompt_unsaved_dialog(&tab.title()).await;
+                    let confirm = match choice {
+                        CloseChoice::Cancel => false,
+                        CloseChoice::Discard => true,
+                        CloseChoice::Save => window.save_tab_async(&tab).await,
+                    };
+
+                    if confirm {
+                        window.imp().tabs.borrow_mut().retain(|(p, _)| p != &page);
+                    }
+                    tab_view.close_page_finish(&page, confirm);
+                });
+
+                glib::Propagation::Stop
             });
         }
     }
@@ -604,6 +675,38 @@ impl JsonlensWindow {
         let Some(path) = tab.file_path() else {
             return;
         };
+
+        if !reload_needs_confirmation(tab.is_modified()) {
+            self.perform_reload(&tab, path);
+            return;
+        }
+
+        let obj_weak = self.downgrade();
+        let tab_weak = Rc::downgrade(&tab);
+        let title = tab.title();
+        glib::spawn_future_local(async move {
+            let (Some(window), Some(tab)) = (obj_weak.upgrade(), tab_weak.upgrade()) else {
+                return;
+            };
+            let dialog = adw::AlertDialog::builder()
+                .heading(gettext("Reload File?"))
+                .body(format!(
+                    "“{title}” has unsaved changes. Reloading from disk will discard them."
+                ))
+                .default_response("cancel")
+                .close_response("cancel")
+                .build();
+            dialog.add_response("cancel", &gettext("Cancel"));
+            dialog.add_response("reload", &gettext("Reload"));
+            dialog.set_response_appearance("reload", adw::ResponseAppearance::Destructive);
+
+            if dialog.choose_future(Some(&window)).await == "reload" {
+                window.perform_reload(&tab, path);
+            }
+        });
+    }
+
+    fn perform_reload(&self, tab: &Rc<DocumentTab>, path: String) {
         let file = gio::File::for_path(&path);
         let file_name = file
             .basename()
@@ -611,25 +714,38 @@ impl JsonlensWindow {
             .unwrap_or_else(|| gettext("Untitled"));
 
         let obj_weak = self.downgrade();
-        let tab_weak = Rc::downgrade(&tab);
+        let tab_weak = Rc::downgrade(tab);
         file.load_contents_async(gio::Cancellable::NONE, move |result| {
             let (Some(window), Some(tab)) = (obj_weak.upgrade(), tab_weak.upgrade()) else {
                 return;
             };
             match result {
-                Ok((bytes, _)) => match std::str::from_utf8(&bytes) {
-                    Ok(content) => {
-                        tab.load_text(content, Some(&file_name), Some(path));
-                        window.show_toast(&gettext("Reloaded from disk"));
-                    }
-                    Err(err) => {
-                        window.show_toast(&format!(
-                            "{}: {}",
-                            gettext("File is not valid UTF-8"),
-                            err
-                        ));
-                    }
-                },
+                Ok((bytes, _)) => {
+                    let obj_weak = window.downgrade();
+                    let tab_weak = Rc::downgrade(&tab);
+                    glib::spawn_future_local(async move {
+                        let decoded =
+                            gio::spawn_blocking(move || String::from_utf8(bytes.to_vec())).await;
+                        let (Some(window), Some(tab)) = (obj_weak.upgrade(), tab_weak.upgrade())
+                        else {
+                            return;
+                        };
+                        match decoded {
+                            Ok(Ok(content)) => {
+                                tab.load_text(&content, Some(&file_name), Some(path));
+                                window.show_toast(&gettext("Reloaded from disk"));
+                            }
+                            Ok(Err(err)) => {
+                                window.show_toast(&format!(
+                                    "{}: {}",
+                                    gettext("File is not valid UTF-8"),
+                                    err
+                                ));
+                            }
+                            Err(_) => {}
+                        }
+                    });
+                }
                 Err(err) => {
                     window.show_toast(&format!("{}: {}", gettext("Failed to reload file"), err));
                 }
@@ -637,10 +753,113 @@ impl JsonlensWindow {
         });
     }
 
-    fn prompt_save_as(&self) {
-        let Some(tab) = self.active_tab() else {
-            return;
+    fn has_modified_tabs(&self) -> bool {
+        self.imp()
+            .tabs
+            .borrow()
+            .iter()
+            .any(|(_, tab)| tab.is_modified())
+    }
+
+    pub fn allow_close_without_prompt(&self) {
+        self.imp().force_close.set(true);
+    }
+
+    /// Prompts for every modified tab in visual order before discarding or saving anything.
+    /// Returns `true` only if the user didn't cancel and every requested save succeeded cleanly.
+    pub async fn confirm_close_all_tabs(&self) -> bool {
+        if self.imp().is_closing.get() {
+            return false;
+        }
+        self.imp().is_closing.set(true);
+
+        let ordered_tabs: Vec<(adw::TabPage, Rc<DocumentTab>)> = {
+            let imp = self.imp();
+            let tabs_borrow = imp.tabs.borrow();
+            let n = imp.tab_view.n_pages();
+            let mut ordered = Vec::with_capacity(n as usize);
+            for i in 0..n {
+                let page = imp.tab_view.nth_page(i);
+                if let Some((_, tab)) = tabs_borrow.iter().find(|(p, _)| p == &page) {
+                    ordered.push((page, Rc::clone(tab)));
+                }
+            }
+            ordered
         };
+
+        let mut plan =
+            ClosePlan::new(
+                ordered_tabs
+                    .iter()
+                    .enumerate()
+                    .map(|(id, (_, tab))| TabCloseEntry {
+                        id,
+                        is_modified: tab.is_modified(),
+                    }),
+            );
+
+        let to_save = loop {
+            match plan.next_step() {
+                PromptStep::Ask(idx) => {
+                    let (page, tab) = &ordered_tabs[idx];
+                    self.imp().tab_view.set_selected_page(page);
+                    let choice = self.prompt_unsaved_dialog(&tab.title()).await;
+                    plan.record(choice);
+                }
+                PromptStep::Abort => {
+                    self.imp().is_closing.set(false);
+                    return false;
+                }
+                PromptStep::Complete { to_save } => break to_save,
+            }
+        };
+
+        for idx in to_save {
+            let (page, tab) = &ordered_tabs[idx];
+            self.imp().tab_view.set_selected_page(page);
+            if !self.save_tab_async(tab).await {
+                self.imp().is_closing.set(false);
+                return false;
+            }
+        }
+
+        self.imp().is_closing.set(false);
+        true
+    }
+
+    async fn prompt_unsaved_dialog(&self, tab_title: &str) -> CloseChoice {
+        let dialog = adw::AlertDialog::builder()
+            .heading(gettext("Save Changes?"))
+            .body(format!(
+                "“{tab_title}” has unsaved changes. Changes will be permanently lost if discarded."
+            ))
+            .default_response("cancel")
+            .close_response("cancel")
+            .build();
+        dialog.add_response("cancel", &gettext("Cancel"));
+        dialog.add_response("discard", &gettext("Discard"));
+        dialog.add_response("save", &gettext("Save"));
+        dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
+        dialog.set_response_appearance("save", adw::ResponseAppearance::Suggested);
+
+        let response = dialog.choose_future(Some(self)).await;
+        CloseChoice::from_response(&response)
+    }
+
+    async fn save_tab_async(&self, tab: &Rc<DocumentTab>) -> bool {
+        let target_file = if let Some(path) = tab.file_path() {
+            gio::File::for_path(path)
+        } else {
+            let Some(file) = self.choose_save_file(tab).await else {
+                return false;
+            };
+            file
+        };
+
+        self.write_tab_to_file_async(tab, &target_file).await
+    }
+
+    async fn choose_save_file(&self, tab: &Rc<DocumentTab>) -> Option<gio::File> {
         let initial_name = {
             let t = tab.title();
             if t.ends_with(".json") {
@@ -656,57 +875,56 @@ impl JsonlensWindow {
             .modal(true)
             .build();
 
+        match dialog.save_future(Some(self)).await {
+            Ok(file) => Some(file),
+            Err(err) if err.matches(gtk::DialogError::Dismissed) => None,
+            Err(err) => {
+                self.show_toast(&format!("{}: {}", gettext("Failed to save file"), err));
+                None
+            }
+        }
+    }
+
+    async fn write_tab_to_file_async(&self, tab: &Rc<DocumentTab>, file: &gio::File) -> bool {
+        let saved_revision = tab.edit_revision();
+        let content = tab.raw_text();
+        let bytes = glib::Bytes::from_owned(content.into_bytes());
+        let file_name = file.basename().map(|p| p.to_string_lossy().into_owned());
+        let file_path = file.path().map(|p| p.to_string_lossy().into_owned());
+
+        match file
+            .replace_contents_bytes_future(&bytes, None, false, gio::FileCreateFlags::NONE)
+            .await
+        {
+            Ok(_) => {
+                let clean =
+                    tab.mark_saved_if_revision(saved_revision, file_name.as_deref(), file_path);
+                if clean {
+                    self.show_toast(&gettext("Saved file"));
+                } else {
+                    self.show_toast(&gettext("Saved earlier version — newer edits kept"));
+                }
+                clean
+            }
+            Err(err) => {
+                self.show_toast(&format!("{}: {}", gettext("Failed to save file"), err));
+                false
+            }
+        }
+    }
+
+    fn prompt_save_as(&self) {
+        let Some(tab) = self.active_tab() else {
+            return;
+        };
         let obj_weak = self.downgrade();
         let tab_weak = Rc::downgrade(&tab);
-        dialog.save(Some(self), gio::Cancellable::NONE, move |result| {
+        glib::spawn_future_local(async move {
             let (Some(window), Some(tab)) = (obj_weak.upgrade(), tab_weak.upgrade()) else {
                 return;
             };
-            match result {
-                Ok(file) => {
-                    let content = tab.raw_text();
-                    let bytes = glib::Bytes::from_owned(content.into_bytes());
-                    let file_name = file
-                        .basename()
-                        .map(|p| p.to_string_lossy().into_owned());
-                    let file_path = file
-                        .path()
-                        .map(|p| p.to_string_lossy().into_owned());
-
-                    let obj_weak = window.downgrade();
-                    let tab_weak = Rc::downgrade(&tab);
-                    file.replace_contents_bytes_async(
-                        &bytes,
-                        None,
-                        false,
-                        gio::FileCreateFlags::NONE,
-                        gio::Cancellable::NONE,
-                        move |save_result| {
-                            let (Some(window), Some(tab)) =
-                                (obj_weak.upgrade(), tab_weak.upgrade())
-                            else {
-                                return;
-                            };
-                            match save_result {
-                                Ok(_) => {
-                                    tab.mark_saved(file_name.as_deref(), file_path);
-                                    window.show_toast(&gettext("Saved file"));
-                                }
-                                Err(err) => {
-                                    window.show_toast(&format!(
-                                        "{}: {}",
-                                        gettext("Failed to save file"),
-                                        err
-                                    ));
-                                }
-                            }
-                        },
-                    );
-                }
-                Err(err) if err.matches(gtk::DialogError::Dismissed) => {}
-                Err(err) => {
-                    window.show_toast(&format!("{}: {}", gettext("Failed to save file"), err));
-                }
+            if let Some(file) = window.choose_save_file(&tab).await {
+                let _ = window.write_tab_to_file_async(&tab, &file).await;
             }
         });
     }
@@ -768,11 +986,7 @@ impl JsonlensWindow {
                     window.show_toast(&gettext("Clipboard does not contain text"));
                 }
                 Err(err) => {
-                    window.show_toast(&format!(
-                        "{}: {}",
-                        gettext("Failed to read clipboard"),
-                        err
-                    ));
+                    window.show_toast(&format!("{}: {}", gettext("Failed to read clipboard"), err));
                 }
             }
         });
@@ -792,19 +1006,30 @@ impl JsonlensWindow {
             };
 
             match result {
-                Ok((bytes, _)) => match std::str::from_utf8(&bytes) {
-                    Ok(content) => {
-                        let tab = window.target_tab_for_open();
-                        tab.load_text(content, Some(&file_name), file_path);
-                    }
-                    Err(err) => {
-                        window.show_toast(&format!(
-                            "{}: {}",
-                            gettext("File is not valid UTF-8"),
-                            err
-                        ));
-                    }
-                },
+                Ok((bytes, _)) => {
+                    let obj_weak = window.downgrade();
+                    glib::spawn_future_local(async move {
+                        let decoded =
+                            gio::spawn_blocking(move || String::from_utf8(bytes.to_vec())).await;
+                        let Some(window) = obj_weak.upgrade() else {
+                            return;
+                        };
+                        match decoded {
+                            Ok(Ok(content)) => {
+                                let tab = window.target_tab_for_open();
+                                tab.load_text(&content, Some(&file_name), file_path);
+                            }
+                            Ok(Err(err)) => {
+                                window.show_toast(&format!(
+                                    "{}: {}",
+                                    gettext("File is not valid UTF-8"),
+                                    err
+                                ));
+                            }
+                            Err(_) => {}
+                        }
+                    });
+                }
                 Err(err) => {
                     window.show_toast(&format!("{}: {}", gettext("Failed to read file"), err));
                 }
@@ -831,9 +1056,9 @@ impl JsonlensWindow {
         glib::spawn_future_local(async move {
             let result = gio::spawn_blocking(move || {
                 if pretty {
-                    jsonlens_core::format_pretty(&text)
+                    jsonlens_core::format_pretty_with_value(&text)
                 } else {
-                    jsonlens_core::format_minified(&text)
+                    jsonlens_core::format_minified_with_value(&text)
                 }
             })
             .await;
@@ -846,9 +1071,8 @@ impl JsonlensWindow {
             };
 
             match formatted {
-                Ok(output) => {
-                    tab.raw_view().set_text(&output);
-                    tab.raw_view().parse_now();
+                Ok((output, value, stats)) => {
+                    tab.apply_formatted(&output, std::sync::Arc::new(value), stats);
                 }
                 Err(err) => {
                     let message = format!("{}: {}", gettext("Invalid JSON"), err);
