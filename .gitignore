@@ -3,6 +3,12 @@
 /build-dir/
 /_build/
 /cargo-home/
+/dist/
+/repo/
+/.flatpak-builder/
+*.flatpak
+*.AppImage
+*.deb
 crates/jsonlens-ui/src/config.rs
 *.swp
 *~

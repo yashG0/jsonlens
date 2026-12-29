@@ -1,0 +1,337 @@
+name: Release Packages
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build/publish (e.g. v1.3.0)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  APP_ID: me.yashgaurkar.JsonLens
+
+jobs:
+  meta:
+    name: Resolve version
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.ver.outputs.tag }}
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - name: Determine tag and version
+        id: ver
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.tag }}" ]; then
+            TAG="${{ inputs.tag }}"
+          elif [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          else
+            TAG="v1.3.0"
+          fi
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+  flatpak:
+    name: Flatpak (x86_64)
+    needs: meta
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install flatpak-builder
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends flatpak flatpak-builder
+
+      - name: Add Flathub and install GNOME 51 SDK + Rust extension
+        run: |
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y flathub \
+            org.gnome.Platform//51 \
+            org.gnome.Sdk//51 \
+            org.freedesktop.Sdk.Extension.rust-stable//26.08
+
+      - name: Build single-file Flatpak bundle
+        run: |
+          mkdir -p dist repo
+          flatpak-builder --user --force-clean --repo=repo build-dir build-aux/${APP_ID}.json
+          flatpak build-bundle repo "dist/JsonLens-${{ needs.meta.outputs.version }}-x86_64.flatpak" "${APP_ID}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flatpak-x86_64
+          path: dist/*.flatpak
+
+  debian:
+    name: Debian (.deb amd64)
+    needs: meta
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl git build-essential pkg-config \
+            meson ninja-build gettext desktop-file-utils \
+            libglib2.0-bin dpkg-dev \
+            libgtk-4-dev libadwaita-1-dev libgtksourceview-5-dev
+
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build and stage into package root
+        run: |
+          meson setup build --prefix=/usr --buildtype=release
+          meson compile -C build
+          DESTDIR="$PWD/pkgroot" meson install -C build
+
+      - name: Assemble .deb package
+        run: |
+          VER="${{ needs.meta.outputs.version }}"
+          mkdir -p pkgroot/DEBIAN dist
+          cat > pkgroot/DEBIAN/control <<EOF
+          Package: jsonlens
+          Version: ${VER}
+          Section: utils
+          Priority: optional
+          Architecture: amd64
+          Maintainer: Yash Gaurkar <yash@yashgaurkar.me>
+          Depends: libc6, libgtk-4-1 (>= 4.16), libadwaita-1-0 (>= 1.6), libgtksourceview-5-0 (>= 5.12), libglib2.0-0
+          Description: Native JSON viewer, formatter, and inspector for Linux
+           JsonLens provides a lazy collapsible Tree View, syntax-highlighted
+           Raw View, off-thread validation, key/value search, and JSONPath queries.
+          Homepage: https://jsonlens.yashgaurkar.me
+          EOF
+          cat > pkgroot/DEBIAN/postinst <<'EOF'
+          #!/bin/sh
+          set -e
+          glib-compile-schemas /usr/share/glib-2.0/schemas 2>/dev/null || true
+          gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor 2>/dev/null || true
+          update-desktop-database /usr/share/applications 2>/dev/null || true
+          EOF
+          chmod 0755 pkgroot/DEBIAN/postinst
+          dpkg-deb --build --root-owner-group pkgroot "dist/jsonlens_${VER}_amd64.deb"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: debian-amd64
+          path: dist/*.deb
+
+  appimage:
+    name: AppImage (x86_64)
+    needs: meta
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl git file build-essential pkg-config \
+            meson ninja-build gettext desktop-file-utils \
+            libglib2.0-bin librsvg2-bin \
+            libgtk-4-dev libadwaita-1-dev libgtksourceview-5-dev
+
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build and prepare AppDir
+        run: |
+          VER="${{ needs.meta.outputs.version }}"
+          meson setup build --prefix=/usr --buildtype=release
+          meson compile -C build
+          DESTDIR="$PWD/AppDir" meson install -C build
+
+          mkdir -p AppDir/usr/lib AppDir/usr/share/icons/hicolor/256x256/apps
+          rsvg-convert -w 256 -h 256 \
+            "data/icons/hicolor/scalable/apps/${APP_ID}.svg" \
+            -o "AppDir/usr/share/icons/hicolor/256x256/apps/${APP_ID}.png"
+          cp "AppDir/usr/share/icons/hicolor/256x256/apps/${APP_ID}.png" "AppDir/${APP_ID}.png"
+          cp "AppDir/usr/share/applications/${APP_ID}.desktop" "AppDir/${APP_ID}.desktop"
+
+          # Bundle shared libraries needed by jsonlens (excluding core libc/loader/GPU)
+          ldd AppDir/usr/bin/jsonlens | awk '/=> \// {print $3}' | while read -r lib; do
+            base="$(basename "$lib")"
+            case "$base" in
+              libc.so.*|libm.so.*|libpthread.so.*|libdl.so.*|librt.so.*|ld-linux*|libgcc_s.so.*|libstdc++.so.*|libGL*.so.*|libEGL*.so.*|libdrm.so.*|libwayland-client.so.*|libxcb*.so.*|libX11*.so.*)
+                continue ;;
+              *)
+                cp -nL "$lib" AppDir/usr/lib/ || true ;;
+            esac
+          done
+
+          cat > AppDir/AppRun <<'EOF'
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "$0")")"
+          export LD_LIBRARY_PATH="${HERE}/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          export XDG_DATA_DIRS="${HERE}/usr/share${XDG_DATA_DIRS:+:$XDG_DATA_DIRS}"
+          export GSETTINGS_SCHEMA_DIR="${HERE}/usr/share/glib-2.0/schemas"
+          exec "${HERE}/usr/bin/jsonlens" "$@"
+          EOF
+          chmod 0755 AppDir/AppRun
+
+          # Download appimagetool and package (extract-and-run works without FUSE inside containers)
+          mkdir -p dist
+          curl -fsSL -o appimagetool \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool
+          ARCH=x86_64 ./appimagetool --appimage-extract-and-run AppDir "dist/JsonLens-${VER}-x86_64.AppImage"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: appimage-x86_64
+          path: dist/*.AppImage
+
+  windows:
+    name: Windows (x86_64 zip)
+    needs: meta
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            base-devel
+            mingw-w64-ucrt-x86_64-toolchain
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-meson
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-gettext-tools
+            mingw-w64-ucrt-x86_64-gtk4
+            mingw-w64-ucrt-x86_64-libadwaita
+            mingw-w64-ucrt-x86_64-gtksourceview5
+            mingw-w64-ucrt-x86_64-librsvg
+            mingw-w64-ucrt-x86_64-rust
+            zip
+
+      - name: Build and bundle runtime DLLs
+        run: |
+          VER="${{ needs.meta.outputs.version }}"
+          OUT="dist/JsonLens-${VER}-windows-x86_64"
+          mkdir -p "$OUT/bin" "$OUT/share"
+          meson setup build --prefix=/ucrt64 --buildtype=release
+          meson compile -C build
+          DESTDIR="$PWD/winroot" meson install -C build
+
+          cp winroot/ucrt64/bin/jsonlens.exe "$OUT/bin/"
+          cp -r winroot/ucrt64/share/jsonlens "$OUT/share/"
+          cp -r winroot/ucrt64/share/glib-2.0 "$OUT/share/"
+          glib-compile-schemas "$OUT/share/glib-2.0/schemas" || true
+          cp -r /ucrt64/share/gtksourceview-5 "$OUT/share/" || true
+          cp -r /ucrt64/share/icons "$OUT/share/" || true
+
+          ldd "$OUT/bin/jsonlens.exe" | awk '/\/ucrt64\/bin\// {print $3}' | sort -u | while read -r dll; do
+            cp -n "$dll" "$OUT/bin/" || true
+          done
+
+          cat > "$OUT/README.txt" <<EOF
+          JsonLens ${VER} (Windows x86_64, MSYS2 UCRT64 GTK4 build)
+          Run bin\jsonlens.exe to launch.
+          EOF
+
+          (cd dist && zip -r "JsonLens-${VER}-windows-x86_64.zip" "JsonLens-${VER}-windows-x86_64")
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x86_64
+          path: dist/*.zip
+
+  macos:
+    name: macOS (arm64 .dmg)
+    needs: meta
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Homebrew dependencies
+        run: |
+          brew install gtk4 libadwaita gtksourceview5 gettext meson ninja pkg-config librsvg
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build and assemble .app bundle + .dmg
+        # Note: links against Homebrew GTK4/Libadwaita/GtkSourceView5 dylibs.
+        # Add dylibbundler / gtk-mac-bundler before distributing to machines without Homebrew.
+        run: |
+          VER="${{ needs.meta.outputs.version }}"
+          export PKG_CONFIG_PATH="$(brew --prefix)/lib/pkgconfig:$(brew --prefix gettext)/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+          export PATH="$(brew --prefix gettext)/bin:${PATH}"
+
+          meson setup build --prefix=/usr/local --buildtype=release
+          meson compile -C build
+          DESTDIR="$PWD/macroot" meson install -C build
+
+          APP="dist/JsonLens.app"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/share"
+          cp macroot/usr/local/bin/jsonlens "$APP/Contents/MacOS/jsonlens"
+          cp -r macroot/usr/local/share/jsonlens "$APP/Contents/Resources/share/"
+          cp -r macroot/usr/local/share/glib-2.0 "$APP/Contents/Resources/share/"
+          glib-compile-schemas "$APP/Contents/Resources/share/glib-2.0/schemas" || true
+
+          cat > "$APP/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleExecutable</key><string>jsonlens</string>
+            <key>CFBundleIdentifier</key><string>${APP_ID}</string>
+            <key>CFBundleName</key><string>JsonLens</string>
+            <key>CFBundleShortVersionString</key><string>${VER}</string>
+            <key>CFBundleVersion</key><string>${VER}</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict>
+          </plist>
+          EOF
+
+          hdiutil create -volname "JsonLens ${VER}" -srcfolder "$APP" -ov -format UDZO \
+            "dist/JsonLens-${VER}-macos-arm64.dmg"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-arm64
+          path: dist/*.dmg
+
+  release:
+    name: Publish GitHub Release
+    needs: [meta, flatpak, debian, appimage, windows, macos]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        run: |
+          cd release-assets
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.meta.outputs.tag }}
+          generate_release_notes: true
+          files: release-assets/*
