@@ -186,15 +186,14 @@ impl JsonlensApplication {
             .version(VERSION)
             .release_notes_version(VERSION)
             .release_notes(
-                "<p>Reliability, search, performance, and design polish release.</p>\
+                "<p>Find and navigate data faster in large JSON and JSON Lines files.</p>\
                  <ul>\
-                 <li>Updated full-color and symbolic SVG application icons</li>\
-                 <li>Unsaved-changes confirmation dialogs for tab close, window close, quit, and reload</li>\
-                 <li>Cancellable lazy Tree View search for keys and scalar values (plain text &amp; regex)</li>\
-                 <li>Fixed collapsed JSONPath query drawer reserving blank vertical space</li>\
-                 <li>Hidden breadcrumb bar when only the root node is selected</li>\
-                 <li>Automatic syntax-highlighting pause for huge or single-line JSON files</li>\
-                 <li>UTF-8 BOM support across parsing, validation, formatting, and Tree View</li>\
+                 <li>Keys and Values scope toggles and 10,000-match cap indicator in Tree View search</li>\
+                 <li>Jump between views with Show in Raw and Show in Tree (Ctrl+G)</li>\
+                 <li>Source-span index supporting UTF-8 BOM, escapes, Unicode, and duplicate keys</li>\
+                 <li>Read-only safe mode for JSON Lines (.jsonl, .ndjson) with per-line error isolation</li>\
+                 <li>Opt-in JSONPath query history (last 20 successful queries) with privacy notice and Clear action</li>\
+                 <li>Eliminated ~2 second GtkSourceView stall on huge minified lines by detaching language when paused</li>\
                  </ul>",
             )
             .comments(gettext(

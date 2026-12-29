@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-29
+
+### Added
+- **Tree Search** (`Ctrl+F`): Keys / Values scope toggle buttons, result-limit tooltip (`10,000` matches cap), and edge-case tests for empty, deep, duplicate-key, and Unicode inputs
+- **Jump Between Views** (`Ctrl+G`): **Show in Raw** (Tree context menu & menu) and **Show in Tree** backed by a lazy, iterative flat-arena `SpanIndex` (`jsonlens-core::spans`) with UTF-8 BOM, escape, surrogate-pair, Unicode, and duplicate-key last-write-wins accuracy; disabled while invalid or stale
+- **JSON Lines (`.jsonl`, `.ndjson`)**: `jsonlens-core::jsonl` per-line parser keeping exact physical line numbers and isolating bad lines without hiding valid records; opens in **read-only safe mode** (Format, Minify, and Save As disabled so lines are never silently rewritten as a JSON array); MIME types `application/x-ndjson` and `application/jsonl` added to `.desktop`
+- **JSONPath Query History**: GSettings-backed popover (`enable-query-history`, `query-history`) storing the last 20 successful query strings only (never document contents or results), with an explicit privacy note, opt-out switch, and **Clear History** button
+- **About Dialog**: Added **What's New** release notes section, developer/designer credits, links (Source Code, Changelog, Documentation), and **Built With** acknowledgements
+
+### Fixed
+- Eliminated the `~2,001 ms` `GtkSourceView 5` main-thread stall on huge/minified JSON lines by detaching the syntax language (`set_language(None)`) when highlighting is paused (`1 MB` stall: `2,001.0 ms` → `< 2 ms`)
+- Removed redundant `begin_user_action()` / `end_user_action()` wrapper around `sourceview5::Buffer::set_text` to silence `Gtk-WARNING`
+- Formatting or minifying a valid document now marks the tab modified while keeping `last_parsed_revision` in sync
+
 ## [1.2.0] - 2026-12-29
 
 ### Added
