@@ -197,6 +197,10 @@
     </section>
     <section>
       <item>
+        <attribute name="label" translatable="yes">Show in _Other View</attribute>
+        <attribute name="action">win.jump-view</attribute>
+      </item>
+      <item>
         <attribute name="label" translatable="yes">_Find…</attribute>
         <attribute name="action">win.search</attribute>
       </item>

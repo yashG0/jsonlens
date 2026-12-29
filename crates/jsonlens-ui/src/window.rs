@@ -215,6 +215,13 @@ impl JsonlensWindow {
                 }
             })
             .build();
+        let jump_view_action = gio::ActionEntry::builder("jump-view")
+            .activate(move |window: &Self, _, _| {
+                if let Some(tab) = window.active_tab() {
+                    tab.jump_across_views();
+                }
+            })
+            .build();
 
         self.add_action_entries([
             new_tab_action,
@@ -228,6 +235,7 @@ impl JsonlensWindow {
             minify_action,
             view_tree_action,
             view_raw_action,
+            jump_view_action,
         ]);
 
         let search_action = gio::SimpleAction::new_stateful("search", None, &false.to_variant());
@@ -510,7 +518,7 @@ impl JsonlensWindow {
             imp.tab_bar.set_autohide(true);
             self.set_title(Some("JsonLens"));
             self.update_status_bar(&DocState::Empty);
-            self.update_action_states(false, false, false, false, false);
+            self.update_action_states(false, false, false, false, false, false);
             return;
         };
 
@@ -558,6 +566,7 @@ impl JsonlensWindow {
             is_viewing,
             tab.has_raw_content(),
             has_file,
+            tab.is_jump_available(),
             tab.is_search_active(),
             tab.is_query_active(),
         );
@@ -604,9 +613,16 @@ impl JsonlensWindow {
         is_viewing: bool,
         has_content: bool,
         has_file: bool,
+        can_jump: bool,
         search_active: bool,
         query_active: bool,
     ) {
+        if let Some(action) = self
+            .lookup_action("jump-view")
+            .and_then(|a| a.downcast::<gio::SimpleAction>().ok())
+        {
+            action.set_enabled(can_jump);
+        }
         for name in ["format", "minify", "save-as", "copy-document"] {
             if let Some(action) = self
                 .lookup_action(name)

@@ -155,6 +155,15 @@ impl JsonNodeObject {
             .unwrap_or_else(|| "$".to_string())
     }
 
+    pub fn path_segments(&self) -> Vec<PathSegment> {
+        self.imp()
+            .data
+            .borrow()
+            .as_ref()
+            .map(|d| d.segments.clone())
+            .unwrap_or_default()
+    }
+
     pub fn raw_value_json(&self) -> Option<String> {
         let borrow = self.imp().data.borrow();
         let data = borrow.as_ref()?;
@@ -221,6 +230,8 @@ impl JsonNodeObject {
 }
 
 type ToastCallback = Rc<dyn Fn(&str)>;
+type ShowInRawCallback = Rc<dyn Fn(Vec<PathSegment>)>;
+type ShowInRawSlot = Rc<RefCell<Option<ShowInRawCallback>>>;
 
 struct TreeSearchState {
     search_bar: gtk::SearchBar,
@@ -411,6 +422,9 @@ pub struct JsonTreeView {
     breadcrumb_bar: Option<gtk::ScrolledWindow>,
     breadcrumb_box: Option<gtk::Box>,
     search_state: Option<Rc<TreeSearchState>>,
+    show_in_raw_cb: ShowInRawSlot,
+    action_group: gio::SimpleActionGroup,
+    current_doc: Rc<RefCell<Option<Arc<JsonValue>>>>,
     invalid_page: adw::StatusPage,
     popover: gtk::PopoverMenu,
 }
@@ -460,8 +474,17 @@ impl JsonTreeView {
 
         popover.set_parent(&list_view);
 
+        let show_in_raw_cb: ShowInRawSlot = Rc::new(RefCell::new(None));
+        let current_doc: Rc<RefCell<Option<Arc<JsonValue>>>> = Rc::new(RefCell::new(None));
+
         let action_group = gio::SimpleActionGroup::new();
-        Self::setup_context_actions(&action_group, &list_view, &context_row, &on_toast);
+        Self::setup_context_actions(
+            &action_group,
+            &list_view,
+            &context_row,
+            &on_toast,
+            &show_in_raw_cb,
+        );
         list_view.insert_action_group("tree", Some(&action_group));
 
         // Double-click or Enter toggles expand/collapse.
@@ -952,6 +975,9 @@ impl JsonTreeView {
             breadcrumb_bar,
             breadcrumb_box,
             search_state,
+            show_in_raw_cb,
+            action_group,
+            current_doc,
             invalid_page,
             popover,
         }
@@ -1027,6 +1053,10 @@ impl JsonTreeView {
     fn build_context_menu() -> gio::Menu {
         let menu = gio::Menu::new();
 
+        let nav_section = gio::Menu::new();
+        nav_section.append(Some(&gettext("Show in Raw")), Some("tree.show-in-raw"));
+        menu.append_section(None, &nav_section);
+
         let copy_section = gio::Menu::new();
         copy_section.append(Some(&gettext("Copy Key")), Some("tree.copy-key"));
         copy_section.append(Some(&gettext("Copy Value")), Some("tree.copy-value"));
@@ -1052,7 +1082,22 @@ impl JsonTreeView {
         list_view: &gtk::ListView,
         context_row: &Rc<RefCell<Option<gtk::TreeListRow>>>,
         on_toast: &ToastCallback,
+        show_in_raw_cb: &ShowInRawSlot,
     ) {
+        let show_in_raw = gio::SimpleAction::new("show-in-raw", None);
+        show_in_raw.set_enabled(false);
+        {
+            let context_row = Rc::clone(context_row);
+            let show_in_raw_cb = Rc::clone(show_in_raw_cb);
+            show_in_raw.connect_activate(move |_, _| {
+                if let Some(node) = current_node(&context_row) {
+                    if let Some(cb) = show_in_raw_cb.borrow().as_ref() {
+                        cb(node.path_segments());
+                    }
+                }
+            });
+        }
+
         let copy_key = gio::SimpleAction::new("copy-key", None);
         {
             let context_row = Rc::clone(context_row);
@@ -1129,6 +1174,7 @@ impl JsonTreeView {
             });
         }
 
+        group.add_action(&show_in_raw);
         group.add_action(&copy_key);
         group.add_action(&copy_value);
         group.add_action(&copy_path);
@@ -1167,8 +1213,44 @@ impl JsonTreeView {
         }
     }
 
+    pub fn set_on_show_in_raw(&self, callback: Rc<dyn Fn(Vec<PathSegment>)>) {
+        self.show_in_raw_cb.replace(Some(callback));
+    }
+
+    pub fn set_show_in_raw_enabled(&self, enabled: bool) {
+        if let Some(action) = self
+            .action_group
+            .lookup_action("show-in-raw")
+            .and_then(|a| a.downcast::<gio::SimpleAction>().ok())
+        {
+            action.set_enabled(enabled);
+        }
+    }
+
+    pub fn selected_path(&self) -> Option<Vec<PathSegment>> {
+        self.selection
+            .selected_item()
+            .and_then(|item| item.downcast::<gtk::TreeListRow>().ok())
+            .and_then(|row| row.item())
+            .and_then(|item| item.downcast::<JsonNodeObject>().ok())
+            .map(|node| node.path_segments())
+    }
+
+    pub fn reveal_path(&self, path: &[PathSegment]) {
+        if let Some(doc) = self.current_doc.borrow().clone() {
+            reveal_and_select(
+                &self.tree_model,
+                &self.selection,
+                &self.list_view,
+                &doc,
+                path,
+            );
+        }
+    }
+
     /// Replaces the tree document lazily, expanding only the root level with no heavy tint.
     pub fn set_document(&self, doc: Arc<JsonValue>) {
+        self.current_doc.replace(Some(Arc::clone(&doc)));
         if let Some(ref st) = self.search_state {
             st.cancel_in_flight();
             st.current_doc.replace(Some(Arc::clone(&doc)));
@@ -1195,6 +1277,7 @@ impl JsonTreeView {
     }
 
     pub fn clear(&self) {
+        self.current_doc.borrow_mut().take();
         if let Some(ref st) = self.search_state {
             st.cancel_in_flight();
             st.current_doc.borrow_mut().take();

@@ -771,6 +771,28 @@ impl RawView {
         self.current_error.borrow_mut().replace(err);
     }
 
+    /// Returns the cursor's 0-based `(line, utf8_byte_index_in_line)`.
+    pub fn cursor_line_col(&self) -> (i32, i32) {
+        let iter = self.buffer.iter_at_mark(&self.buffer.get_insert());
+        (iter.line(), iter.line_index())
+    }
+
+    /// Selects and scrolls to the exact UTF-8 `(start_byte, end_byte)` span in the buffer.
+    pub fn select_byte_span(&self, text: &str, start_byte: usize, end_byte: usize) {
+        let (sl, sc) = jsonlens_core::byte_offset_to_line_col(text, start_byte);
+        let (el, ec) = jsonlens_core::byte_offset_to_line_col(text, end_byte);
+        let (Some(mut start_iter), Some(end_iter)) = (
+            self.buffer.iter_at_line_index(sl, sc),
+            self.buffer.iter_at_line_index(el, ec),
+        ) else {
+            return;
+        };
+        self.buffer.select_range(&start_iter, &end_iter);
+        self.view.grab_focus();
+        self.view
+            .scroll_to_iter(&mut start_iter, 0.25, true, 0.0, 0.5);
+    }
+
     pub fn set_search_active(&self, active: bool) {
         self.search_bar.set_search_mode(active);
         if active {

@@ -152,6 +152,7 @@ impl JsonlensApplication {
         self.set_accels_for_action("win.minify", &["<Control><Shift>m"]);
         self.set_accels_for_action("win.view-tree", &["<Control>1"]);
         self.set_accels_for_action("win.view-raw", &["<Control>2"]);
+        self.set_accels_for_action("win.jump-view", &["<Control>g"]);
     }
 
     fn load_css(&self) {

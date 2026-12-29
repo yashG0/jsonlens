@@ -6,13 +6,16 @@ use std::time::Duration;
 use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::{gdk, gio, glib};
-use jsonlens_core::{DocumentStats, JsonError, JsonValue};
+use jsonlens_core::tree::PathSegment;
+use jsonlens_core::{line_col_to_byte_offset, DocumentStats, JsonError, JsonValue, SpanIndex};
 
 use crate::close_guard::should_mark_clean_after_save;
 use crate::raw_view::RawView;
 use crate::tree_view::JsonTreeView;
 
 const QUERY_DEBOUNCE: Duration = Duration::from_millis(150);
+
+type SpanCache = Rc<RefCell<Option<(u64, Arc<String>, Arc<SpanIndex>)>>>;
 
 /// State reported to the parent window whenever a tab's parsed status or metrics change.
 #[derive(Debug, Clone)]
@@ -40,6 +43,8 @@ pub struct DocumentTab {
     query_status_label: gtk::Label,
     query_tree_view: JsonTreeView,
     current_doc: Rc<RefCell<Option<Arc<JsonValue>>>>,
+    last_parsed_revision: Cell<Option<u64>>,
+    cached_spans: SpanCache,
     last_query_result_json: Rc<RefCell<Option<String>>>,
     doc_state: Rc<RefCell<DocState>>,
     query_gen: Rc<Cell<u64>>,
@@ -195,6 +200,7 @@ impl DocumentTab {
         container.append(&query_revealer);
 
         let current_doc: Rc<RefCell<Option<Arc<JsonValue>>>> = Rc::new(RefCell::new(None));
+        let cached_spans: SpanCache = Rc::new(RefCell::new(None));
         let last_query_result_json: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
         let doc_state = Rc::new(RefCell::new(DocState::Empty));
         let query_gen = Rc::new(Cell::new(0u64));
@@ -212,6 +218,8 @@ impl DocumentTab {
             query_status_label,
             query_tree_view,
             current_doc,
+            last_parsed_revision: Cell::new(None),
+            cached_spans,
             last_query_result_json,
             doc_state,
             query_gen,
@@ -304,6 +312,13 @@ impl DocumentTab {
     /// Connects callbacks that need an `Rc<DocumentTab>` handle (called once right after wrapping).
     pub fn bind_self(self_rc: &Rc<Self>) {
         let tab_weak = Rc::downgrade(self_rc);
+        self_rc.tree_view.set_on_show_in_raw(Rc::new(move |path| {
+            if let Some(tab) = tab_weak.upgrade() {
+                tab.jump_to_raw(path);
+            }
+        }));
+
+        let tab_weak = Rc::downgrade(self_rc);
         self_rc.raw_view.set_on_parsed(Rc::new(move |parsed| {
             let Some(tab) = tab_weak.upgrade() else {
                 return;
@@ -311,20 +326,30 @@ impl DocumentTab {
             match parsed {
                 None => {
                     tab.current_doc.borrow_mut().take();
+                    tab.last_parsed_revision.set(None);
+                    tab.cached_spans.borrow_mut().take();
                     tab.doc_state.replace(DocState::Empty);
                     tab.tree_view.clear();
+                    tab.tree_view.set_show_in_raw_enabled(false);
                     tab.schedule_query();
                 }
                 Some(Ok((doc, stats))) => {
+                    let rev = tab.edit_revision.get();
                     tab.current_doc.borrow_mut().replace(Arc::clone(&doc));
+                    tab.last_parsed_revision.set(Some(rev));
+                    tab.cached_spans.borrow_mut().take();
                     tab.doc_state.replace(DocState::Valid(stats));
                     tab.tree_view.set_document(doc);
+                    tab.tree_view.set_show_in_raw_enabled(true);
                     tab.schedule_query();
                 }
                 Some(Err(err)) => {
                     tab.current_doc.borrow_mut().take();
+                    tab.last_parsed_revision.set(None);
+                    tab.cached_spans.borrow_mut().take();
                     tab.doc_state.replace(DocState::Invalid(err.clone()));
                     tab.tree_view.set_invalid(&err);
+                    tab.tree_view.set_show_in_raw_enabled(false);
                     tab.clear_query_result(&gettext("Fix JSON errors to run queries"));
                 }
             }
@@ -338,6 +363,8 @@ impl DocumentTab {
                     tab.edit_revision
                         .set(tab.edit_revision.get().wrapping_add(1));
                     tab.is_modified.set(true);
+                    tab.cached_spans.borrow_mut().take();
+                    tab.tree_view.set_show_in_raw_enabled(false);
                 }
                 (tab.on_state_changed)();
             }
@@ -642,13 +669,123 @@ impl DocumentTab {
         (self.on_state_changed)();
     }
 
+    pub fn is_jump_available(&self) -> bool {
+        self.is_viewing()
+            && matches!(self.doc_state.borrow().clone(), DocState::Valid(_))
+            && self.last_parsed_revision.get() == Some(self.edit_revision.get())
+    }
+
+    pub fn is_tree_active(&self) -> bool {
+        self.view_stack.visible_child_name().as_deref() == Some("tree")
+    }
+
+    async fn ensure_span_index(self: &Rc<Self>) -> Option<(Arc<String>, Arc<SpanIndex>)> {
+        if !self.is_jump_available() {
+            return None;
+        }
+        let rev = self.edit_revision.get();
+        if let Some((cached_rev, text, index)) = self.cached_spans.borrow().as_ref() {
+            if *cached_rev == rev {
+                return Some((Arc::clone(text), Arc::clone(index)));
+            }
+        }
+
+        let text = Arc::new(self.raw_view.text());
+        let text_worker = Arc::clone(&text);
+        let built = gio::spawn_blocking(move || SpanIndex::build(&text_worker)).await;
+        if self.edit_revision.get() != rev {
+            return None;
+        }
+        match built {
+            Ok(Ok(idx)) => {
+                let idx = Arc::new(idx);
+                self.cached_spans
+                    .borrow_mut()
+                    .replace((rev, Arc::clone(&text), Arc::clone(&idx)));
+                Some((text, idx))
+            }
+            _ => None,
+        }
+    }
+
+    /// Jumps from the selected Tree node to its exact source span in Raw View.
+    pub fn jump_to_raw(self: &Rc<Self>, path: Vec<PathSegment>) {
+        if !self.is_jump_available() {
+            (self.on_toast)(&gettext("Fix JSON errors before jumping to Raw View"));
+            return;
+        }
+        let tab_weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let Some(tab) = tab_weak.upgrade() else {
+                return;
+            };
+            let Some((text, index)) = tab.ensure_span_index().await else {
+                return;
+            };
+            if let Some(span) = index.span_for_path(&text, &path) {
+                tab.view_stack.set_visible_child_name("raw");
+                tab.raw_view.select_byte_span(
+                    &text,
+                    span.value_start as usize,
+                    span.value_end as usize,
+                );
+            } else {
+                (tab.on_toast)(&gettext("Could not locate node in source"));
+            }
+        });
+    }
+
+    /// Jumps from the current Raw View cursor to the enclosing node in Tree View.
+    pub fn jump_to_tree(self: &Rc<Self>) {
+        if !self.is_jump_available() {
+            (self.on_toast)(&gettext("Fix JSON errors before jumping to Tree View"));
+            return;
+        }
+        let (line, col) = self.raw_view.cursor_line_col();
+        let tab_weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let Some(tab) = tab_weak.upgrade() else {
+                return;
+            };
+            let Some((text, index)) = tab.ensure_span_index().await else {
+                return;
+            };
+            let byte_offset = line_col_to_byte_offset(&text, line, col);
+            if let Some(path) = index.path_at_byte(&text, byte_offset) {
+                tab.view_stack.set_visible_child_name("tree");
+                tab.tree_view.reveal_path(&path);
+                tab.tree_view.list_view().grab_focus();
+            }
+        });
+    }
+
+    /// Jumps between Tree and Raw view depending on which view is currently visible.
+    pub fn jump_across_views(self: &Rc<Self>) {
+        if self.is_tree_active() {
+            if let Some(path) = self.tree_view.selected_path() {
+                self.jump_to_raw(path);
+            }
+        } else {
+            self.jump_to_tree();
+        }
+    }
+
     /// Replaces the raw text with an already-parsed formatted/minified result to avoid re-parsing.
     pub fn apply_formatted(&self, text: &str, doc: Arc<JsonValue>, stats: DocumentStats) {
+        self.suppress_modified.set(true);
         let highlighted = self.raw_view.set_text(text);
+        self.suppress_modified.set(false);
+        self.edit_revision
+            .set(self.edit_revision.get().wrapping_add(1));
+        self.is_modified.set(true);
         self.raw_view.cancel_pending_validation();
         self.current_doc.borrow_mut().replace(Arc::clone(&doc));
+        self.last_parsed_revision
+            .set(Some(self.edit_revision.get()));
+        self.cached_spans.borrow_mut().take();
         self.doc_state.replace(DocState::Valid(stats));
         self.tree_view.set_document(doc);
+        self.tree_view.set_show_in_raw_enabled(true);
         if !highlighted {
             (self.on_toast)(&gettext(
                 "Syntax highlighting paused for large or long-line JSON",

@@ -57,6 +57,12 @@
             <property name="action-name">win.view-raw</property>
           </object>
         </child>
+        <child>
+          <object class="AdwShortcutsItem">
+            <property name="title" translatable="yes" context="shortcut window">Jump Between Tree and Raw</property>
+            <property name="action-name">win.jump-view</property>
+          </object>
+        </child>
       </object>
     </child>
     <child>
