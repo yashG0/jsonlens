@@ -4,7 +4,7 @@
 
 # JsonLens
 
-**A fast, native GNOME JSON viewer, formatter, and inspector.**
+**A JSON viewer, formatter, and inspector for Linux.**
 
 Built with **Rust**, **GTK4**, **Libadwaita**, and **GtkSourceView 5**.
 
@@ -12,7 +12,7 @@ Built with **Rust**, **GTK4**, **Libadwaita**, and **GtkSourceView 5**.
 [![Release](https://img.shields.io/github/v/tag/yashG0/jsonlens?label=version&color=3584e4)](https://github.com/yashG0/jsonlens/tags)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](COPYING)
 [![Rust](https://img.shields.io/badge/Rust-2021-orange.svg?logo=rust&logoColor=white)](https://www.rust-lang.org/)
-[![GTK4 / Libadwaita](https://img.shields.io/badge/GNOME-GTK4%20%7C%20Libadwaita-4a86cf.svg?logo=gnome&logoColor=white)](https://libadwaita.org/)
+[![GTK4 / Libadwaita](https://img.shields.io/badge/GTK4-Libadwaita-1f5fb0.svg)](https://libadwaita.org/)
 
 <p>
   <a href="#screenshots">Screenshots</a> ·

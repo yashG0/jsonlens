@@ -8,7 +8,7 @@
   <summary>Fast native JSON viewer and inspector</summary>
   <description>
     <p>
-      JsonLens is a fast, native GNOME application for viewing, validating,
+      JsonLens is a Linux desktop application for viewing, validating,
       formatting, and exploring JSON documents built with Rust, GTK4,
       Libadwaita, and GtkSourceView 5.
     </p>

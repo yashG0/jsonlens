@@ -198,7 +198,7 @@ impl JsonlensApplication {
                  </ul>",
             )
             .comments(gettext(
-                "Fast native GNOME JSON viewer, formatter, and inspector built with Rust, GTK4, Libadwaita, and GtkSourceView 5.",
+                "JSON viewer, formatter, and inspector for Linux built with Rust, GTK4, Libadwaita, and GtkSourceView 5.",
             ))
             .website("https://github.com/yashG0/jsonlens")
             .issue_url("https://github.com/yashG0/jsonlens/issues")
