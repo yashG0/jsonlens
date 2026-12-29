@@ -226,6 +226,8 @@ struct TreeSearchState {
     search_bar: gtk::SearchBar,
     search_entry: gtk::SearchEntry,
     match_label: gtk::Label,
+    keys_toggle: gtk::ToggleButton,
+    values_toggle: gtk::ToggleButton,
     case_toggle: gtk::ToggleButton,
     regex_toggle: gtk::ToggleButton,
     matches: Rc<RefCell<Vec<TreeMatch>>>,
@@ -278,8 +280,8 @@ impl TreeSearchState {
             query,
             case_sensitive: self.case_toggle.is_active(),
             regex: self.regex_toggle.is_active(),
-            match_keys: true,
-            match_values: true,
+            match_keys: self.keys_toggle.is_active(),
+            match_values: self.values_toggle.is_active(),
         };
 
         let matches_ref = Rc::clone(&self.matches);
@@ -698,6 +700,25 @@ impl JsonTreeView {
             nav_box.append(&prev_button);
             nav_box.append(&next_button);
 
+            let keys_toggle = gtk::ToggleButton::builder()
+                .label(gettext("Keys"))
+                .active(true)
+                .tooltip_text(gettext("Search Object Keys"))
+                .css_classes(["search-toggle-btn"])
+                .build();
+            let values_toggle = gtk::ToggleButton::builder()
+                .label(gettext("Values"))
+                .active(true)
+                .tooltip_text(gettext("Search Scalar Values"))
+                .css_classes(["search-toggle-btn"])
+                .build();
+            let scope_box = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .css_classes(["linked"])
+                .build();
+            scope_box.append(&keys_toggle);
+            scope_box.append(&values_toggle);
+
             let case_toggle = gtk::ToggleButton::builder()
                 .label("Aa")
                 .tooltip_text(gettext("Match Case"))
@@ -729,6 +750,7 @@ impl JsonTreeView {
             search_row.append(&search_entry);
             search_row.append(&match_label);
             search_row.append(&nav_box);
+            search_row.append(&scope_box);
             search_row.append(&toggles_box);
             search_row.append(&close_button);
 
@@ -744,6 +766,8 @@ impl JsonTreeView {
                 search_bar,
                 search_entry,
                 match_label,
+                keys_toggle,
+                values_toggle,
                 case_toggle,
                 regex_toggle,
                 matches: Rc::new(RefCell::new(Vec::new())),
@@ -763,6 +787,18 @@ impl JsonTreeView {
                 state
                     .search_entry
                     .connect_search_changed(move |_| st.schedule_search());
+            }
+            {
+                let st = Rc::clone(&state);
+                state
+                    .keys_toggle
+                    .connect_toggled(move |_| st.schedule_search());
+            }
+            {
+                let st = Rc::clone(&state);
+                state
+                    .values_toggle
+                    .connect_toggled(move |_| st.schedule_search());
             }
             {
                 let st = Rc::clone(&state);
@@ -1191,8 +1227,15 @@ impl Drop for JsonTreeView {
 }
 
 fn update_tree_match_label(label: &gtk::Label, idx: usize, total: usize, truncated: bool) {
-    let suffix = if truncated { "+" } else { "" };
-    label.set_text(&format!("{} / {total}{suffix}", idx + 1));
+    if truncated {
+        label.set_text(&format!("{} / {total}+", idx + 1));
+        label.set_tooltip_text(Some(&format!(
+            "Showing first {DEFAULT_MAX_TREE_MATCHES} matches (limit reached)"
+        )));
+    } else {
+        label.set_text(&format!("{} / {total}", idx + 1));
+        label.set_tooltip_text(None);
+    }
 }
 
 fn reveal_and_select(
