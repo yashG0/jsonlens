@@ -620,7 +620,7 @@ impl DocumentTab {
 
     pub fn load_text(&self, text: &str, title: Option<&str>, file_path: Option<String>) {
         self.suppress_modified.set(true);
-        self.raw_view.set_text(text);
+        let highlighted = self.raw_view.set_text(text);
         self.suppress_modified.set(false);
         self.edit_revision.set(self.edit_revision.get().wrapping_add(1));
         self.is_modified.set(false);
@@ -632,6 +632,26 @@ impl DocumentTab {
         self.title.replace(display_title);
         self.file_path.replace(file_path);
         self.content_stack.set_visible_child_name("viewer");
+        if !highlighted {
+            (self.on_toast)(&gettext(
+                "Syntax highlighting paused for large or long-line JSON",
+            ));
+        }
+        (self.on_state_changed)();
+    }
+
+    /// Replaces the raw text with an already-parsed formatted/minified result to avoid re-parsing.
+    pub fn apply_formatted(&self, text: &str, doc: Arc<JsonValue>, stats: DocumentStats) {
+        let highlighted = self.raw_view.set_text(text);
+        self.raw_view.cancel_pending_validation();
+        self.current_doc.borrow_mut().replace(Arc::clone(&doc));
+        self.doc_state.replace(DocState::Valid(stats));
+        self.tree_view.set_document(doc);
+        if !highlighted {
+            (self.on_toast)(&gettext(
+                "Syntax highlighting paused for large or long-line JSON",
+            ));
+        }
         (self.on_state_changed)();
     }
 

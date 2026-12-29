@@ -718,19 +718,35 @@ impl JsonlensWindow {
                 return;
             };
             match result {
-                Ok((bytes, _)) => match std::str::from_utf8(&bytes) {
-                    Ok(content) => {
-                        tab.load_text(content, Some(&file_name), Some(path));
-                        window.show_toast(&gettext("Reloaded from disk"));
-                    }
-                    Err(err) => {
-                        window.show_toast(&format!(
-                            "{}: {}",
-                            gettext("File is not valid UTF-8"),
-                            err
-                        ));
-                    }
-                },
+                Ok((bytes, _)) => {
+                    let obj_weak = window.downgrade();
+                    let tab_weak = Rc::downgrade(&tab);
+                    glib::spawn_future_local(async move {
+                        let decoded = gio::spawn_blocking(move || {
+                            String::from_utf8(bytes.to_vec())
+                        })
+                        .await;
+                        let (Some(window), Some(tab)) =
+                            (obj_weak.upgrade(), tab_weak.upgrade())
+                        else {
+                            return;
+                        };
+                        match decoded {
+                            Ok(Ok(content)) => {
+                                tab.load_text(&content, Some(&file_name), Some(path));
+                                window.show_toast(&gettext("Reloaded from disk"));
+                            }
+                            Ok(Err(err)) => {
+                                window.show_toast(&format!(
+                                    "{}: {}",
+                                    gettext("File is not valid UTF-8"),
+                                    err
+                                ));
+                            }
+                            Err(_) => {}
+                        }
+                    });
+                }
                 Err(err) => {
                     window.show_toast(&format!("{}: {}", gettext("Failed to reload file"), err));
                 }
@@ -994,19 +1010,32 @@ impl JsonlensWindow {
             };
 
             match result {
-                Ok((bytes, _)) => match std::str::from_utf8(&bytes) {
-                    Ok(content) => {
-                        let tab = window.target_tab_for_open();
-                        tab.load_text(content, Some(&file_name), file_path);
-                    }
-                    Err(err) => {
-                        window.show_toast(&format!(
-                            "{}: {}",
-                            gettext("File is not valid UTF-8"),
-                            err
-                        ));
-                    }
-                },
+                Ok((bytes, _)) => {
+                    let obj_weak = window.downgrade();
+                    glib::spawn_future_local(async move {
+                        let decoded = gio::spawn_blocking(move || {
+                            String::from_utf8(bytes.to_vec())
+                        })
+                        .await;
+                        let Some(window) = obj_weak.upgrade() else {
+                            return;
+                        };
+                        match decoded {
+                            Ok(Ok(content)) => {
+                                let tab = window.target_tab_for_open();
+                                tab.load_text(&content, Some(&file_name), file_path);
+                            }
+                            Ok(Err(err)) => {
+                                window.show_toast(&format!(
+                                    "{}: {}",
+                                    gettext("File is not valid UTF-8"),
+                                    err
+                                ));
+                            }
+                            Err(_) => {}
+                        }
+                    });
+                }
                 Err(err) => {
                     window.show_toast(&format!("{}: {}", gettext("Failed to read file"), err));
                 }
@@ -1033,9 +1062,9 @@ impl JsonlensWindow {
         glib::spawn_future_local(async move {
             let result = gio::spawn_blocking(move || {
                 if pretty {
-                    jsonlens_core::format_pretty(&text)
+                    jsonlens_core::format_pretty_with_value(&text)
                 } else {
-                    jsonlens_core::format_minified(&text)
+                    jsonlens_core::format_minified_with_value(&text)
                 }
             })
             .await;
@@ -1048,9 +1077,8 @@ impl JsonlensWindow {
             };
 
             match formatted {
-                Ok(output) => {
-                    tab.raw_view().set_text(&output);
-                    tab.raw_view().parse_now();
+                Ok((output, value, stats)) => {
+                    tab.apply_formatted(&output, std::sync::Arc::new(value), stats);
                 }
                 Err(err) => {
                     let message = format!("{}: {}", gettext("Invalid JSON"), err);
