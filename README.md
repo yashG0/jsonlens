@@ -36,7 +36,7 @@ Built with **Rust**, **GTK4**, **Libadwaita**, and **GtkSourceView 5**.
 - **Lazy Tree Inspector** — Explores large and deeply nested documents using `GtkTreeListModel` + `GtkListView`, materializing child rows only on expand. Includes an interactive **Breadcrumb Strip** (`$` › `user` › `repos` › `[0]`) and theme-aware semantic colors.
 - **Syntax-Highlighted Raw Editor** — Powered by GtkSourceView 5 with line numbers, auto-indent, a subtle right-margin guide at column 100, and automatic `Adwaita` / `Adwaita-dark` scheme syncing.
 - **Off-Thread Validation & Error Jumping** — Debounced parsing runs on `gio::spawn_blocking` with no UI freezes. Invalid JSON displays an `AdwBanner` with exact `line:column` coordinates and a one-click **Jump to error** button.
-- **Search & Live JSONPath Filtering** — Case-sensitive and regex search (`Ctrl+F`) inside Raw View, plus a collapsible bottom **JSONPath Query Drawer** (`Ctrl+L`) supporting:
+- **Search & Live JSONPath Filtering** — Context-aware search (`Ctrl+F`) works in both **Raw View** (GtkSourceView regex/case-sensitive) and **Tree View** (cancellable off-thread search over keys and scalar values, lazily expanding only the matched node's ancestors), plus a collapsible bottom **JSONPath Query Drawer** (`Ctrl+L`) supporting:
   - Dot and bracket notation (`$.store.books`, `$["special-key"]`)
   - Array indices, negative indices, and slices (`$[0]`, `$[-1]`, `$[0:3]`, `$[::2]`)
   - Wildcards (`$.items[*].name`) and recursive descent (`$..id`)
@@ -69,7 +69,7 @@ cat payload.json | jsonlens -
 | <kbd>Ctrl</kbd>+<kbd>W</kbd> | Close current tab |
 | <kbd>Ctrl</kbd>+<kbd>V</kbd> | Paste JSON from clipboard (when not typing) |
 | <kbd>Ctrl</kbd>+<kbd>1</kbd> / <kbd>Ctrl</kbd>+<kbd>2</kbd> | Switch to Tree / Raw view |
-| <kbd>Ctrl</kbd>+<kbd>F</kbd> | Toggle search bar (Raw View) |
+| <kbd>Ctrl</kbd>+<kbd>F</kbd> | Toggle search bar (Tree or Raw View) |
 | <kbd>Ctrl</kbd>+<kbd>L</kbd> | Toggle JSONPath query drawer |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> | Format / pretty-print JSON |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd> | Minify JSON |
@@ -122,7 +122,7 @@ Pure Rust JSON logic is isolated from GTK so it stays fast, portable, and indepe
 
 ```text
 jsonlens/
-├── Cargo.toml                         # Workspace manifest (v1.1.0)
+├── Cargo.toml                         # Workspace manifest (v1.2.0)
 ├── meson.build                        # GNOME / Flatpak Meson entry point
 ├── build-aux/
 │   └── me.yashgaurkar.JsonLens.json   # Flatpak manifest (GNOME Runtime 51)
@@ -138,12 +138,14 @@ jsonlens/
     │   │   ├── parser.rs              # Key-order-preserving parser, line:col errors & stats
     │   │   ├── format.rs              # Pretty-print & minify
     │   │   ├── tree.rs                # Lazy path resolution, previews & JSONPath builder
-    │   │   └── query.rs               # Zero-dependency JSONPath query engine
+    │   │   ├── query.rs               # Zero-dependency JSONPath query engine
+    │   │   └── search.rs              # Cancellable lazy Tree View search engine
     │   └── tests/performance.rs       # Large & deeply nested fixture benchmarks
     └── jsonlens-ui/                   # GTK4 + Libadwaita + GtkSourceView 5 app
         └── src/
             ├── main.rs                # CLI args, stdin detection & GResource init
             ├── app.rs                 # Actions, shortcuts, CSS & About dialog
+            ├── close_guard.rs         # Pure multi-tab unsaved-changes decision logic
             ├── window.rs / window.ui  # Contextual HeaderBar, TabBar, breakpoint & status strip
             ├── document_tab.rs        # Per-tab Empty / Tree / Raw stack & JSONPath drawer
             ├── tree_view.rs           # JsonNodeObject, lazy ListView, breadcrumbs & context menu

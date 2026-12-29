@@ -40,6 +40,20 @@
   </branding>
 
   <releases>
+    <release version="1.2.0" date="2026-12-29">
+      <description translate="no">
+        <p>Reliability, search, performance, and icon refresh release.</p>
+        <ul>
+          <li>Updated application and symbolic SVG icons</li>
+          <li>Unsaved-changes protection across tab close, window close, quit, and reload</li>
+          <li>Cancellable lazy Tree View search (keys and scalar values, regex and case-sensitive)</li>
+          <li>Fixed collapsed JSONPath query drawer expanding vertically</li>
+          <li>Hidden breadcrumb bar when only the root node is selected</li>
+          <li>Auto-paused syntax highlighting on huge/minified lines and avoided duplicate parses after format/minify</li>
+          <li>UTF-8 BOM support when parsing, validating, and formatting JSON</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.1.0" date="2026-12-21">
       <description translate="no">
         <p>Native GNOME UI/UX polish release.</p>

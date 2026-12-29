@@ -7,16 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-29
+
+### Added
+- Updated app and symbolic SVG icons
+- Unsaved-changes confirmation dialogs (`Cancel` / `Discard` / `Save`) for tab close, window close, `Ctrl+Q`, and Reload
+- Revision tracking so edits made during an async save remain marked modified
+- Pure, unit-tested `close_guard` decision logic module
+- Cancellable lazy Tree View search (`Ctrl+F` stays inside Tree View, supports keys/values, case-sensitive, regex, match cap, and expands only the matched path's ancestors)
+- `format_pretty_with_value()` / `format_minified_with_value()` to avoid duplicate re-parsing after formatting
+- Automatic syntax-highlighting pause for files `> 1 MB` or lines `> 100 KB`, dynamic validation debounce, and off-thread UTF-8 decoding
+
 ### Changed
 - Contextual header bar on the empty state (hides Paste, Search, Query, Format/Minify, and Tree/Raw switcher until a document is loaded)
 - Auto-hiding `AdwTabBar` on fresh single-tab launch; slides in when opening a second tab or loading a document
 - Hidden bottom status bar on empty tabs
 - Refined empty-state `AdwStatusPage` with `96px` icon, concise subtitle, and **Open File…** / **Paste JSON** `.pill` buttons
+- Breadcrumb bar now hides when nothing or only the root `$` node is selected
 - Modernized `README.md` with logo, badges, CLI usage, and architecture overview
+- Full workspace formatting (`cargo fmt`) and zero-warning `clippy` compliance
 
 ### Fixed
+- Collapsed query `GtkRevealer` no longer inherits `vexpand` from its child drawer
 - Ignore leading UTF-8 BOM (`\u{FEFF}`) when parsing, validating, and formatting JSON files
 - `AdwBreakpoint` no longer conflicts with contextual `Format | Minify` visibility
+- Single main category (`Development;`) in `.desktop` entry to avoid duplicate menu items
 
 ## [1.1.0] - 2026-12-21
 
