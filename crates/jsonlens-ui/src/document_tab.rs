@@ -86,7 +86,7 @@ impl DocumentTab {
             .css_classes(["suggested-action", "pill"])
             .build();
         let paste_btn = gtk::Button::builder()
-            .label(gettext("Paste from Clipboard"))
+            .label(gettext("Paste JSON"))
             .action_name("win.paste")
             .css_classes(["pill"])
             .build();
@@ -102,8 +102,9 @@ impl DocumentTab {
             .icon_name("me.yashgaurkar.JsonLens")
             .title(gettext("Open a JSON File"))
             .description(gettext(
-                "Drop a .json file here, paste from clipboard, or open one from disk.",
+                "Drop a .json file here, paste, or open one from disk.",
             ))
+            .css_classes(["empty-status"])
             .child(&btn_box)
             .build();
 

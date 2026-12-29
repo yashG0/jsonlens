@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -16,21 +16,36 @@ mod imp {
     #[template(resource = "/me/yashgaurkar/JsonLens/window.ui")]
     pub struct JsonlensWindow {
         #[template_child]
+        pub narrow_breakpoint: TemplateChild<adw::Breakpoint>,
+        #[template_child]
         pub toast_overlay: TemplateChild<adw::ToastOverlay>,
         #[template_child]
         pub toolbar_view: TemplateChild<adw::ToolbarView>,
+        #[template_child]
+        pub paste_button: TemplateChild<gtk::Button>,
         #[template_child]
         pub title_stack: TemplateChild<gtk::Stack>,
         #[template_child]
         pub view_switcher: TemplateChild<adw::ViewSwitcher>,
         #[template_child]
+        pub query_button: TemplateChild<gtk::ToggleButton>,
+        #[template_child]
+        pub search_button: TemplateChild<gtk::ToggleButton>,
+        #[template_child]
+        pub format_minify_box: TemplateChild<gtk::Box>,
+        #[template_child]
+        pub tab_bar: TemplateChild<adw::TabBar>,
+        #[template_child]
         pub tab_view: TemplateChild<adw::TabView>,
+        #[template_child]
+        pub status_bar: TemplateChild<gtk::Box>,
         #[template_child]
         pub status_label: TemplateChild<gtk::Label>,
         #[template_child]
         pub stats_label: TemplateChild<gtk::Label>,
 
         pub tabs: RefCell<Vec<(adw::TabPage, Rc<DocumentTab>)>>,
+        pub is_narrow: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -54,6 +69,7 @@ mod imp {
 
             let obj = self.obj();
             obj.setup_theme_class();
+            obj.setup_breakpoint();
             obj.setup_actions();
             obj.setup_tabs();
             obj.setup_drop_target();
@@ -102,6 +118,26 @@ impl JsonlensWindow {
         } else {
             self.remove_css_class("dark");
         }
+    }
+
+    fn setup_breakpoint(&self) {
+        let bp = &self.imp().narrow_breakpoint;
+
+        let obj_weak = self.downgrade();
+        bp.connect_apply(move |_| {
+            if let Some(window) = obj_weak.upgrade() {
+                window.imp().is_narrow.set(true);
+                window.sync_window_to_active_tab();
+            }
+        });
+
+        let obj_weak = self.downgrade();
+        bp.connect_unapply(move |_| {
+            if let Some(window) = obj_weak.upgrade() {
+                window.imp().is_narrow.set(false);
+                window.sync_window_to_active_tab();
+            }
+        });
     }
 
     fn setup_actions(&self) {
@@ -202,6 +238,15 @@ impl JsonlensWindow {
         {
             let obj_weak = self.downgrade();
             imp.tab_view.connect_selected_page_notify(move |_| {
+                if let Some(window) = obj_weak.upgrade() {
+                    window.sync_window_to_active_tab();
+                }
+            });
+        }
+
+        {
+            let obj_weak = self.downgrade();
+            imp.tab_view.connect_n_pages_notify(move |_| {
                 if let Some(window) = obj_weak.upgrade() {
                     window.sync_window_to_active_tab();
                 }
@@ -386,6 +431,12 @@ impl JsonlensWindow {
         let Some((page, tab)) = self.active_tab_entry() else {
             imp.view_switcher.set_stack(None::<&adw::ViewStack>);
             imp.title_stack.set_visible_child_name("title");
+            imp.paste_button.set_visible(false);
+            imp.query_button.set_visible(false);
+            imp.search_button.set_visible(false);
+            imp.format_minify_box.set_visible(false);
+            imp.status_bar.set_visible(false);
+            imp.tab_bar.set_autohide(true);
             self.set_title(Some("JsonLens"));
             self.update_status_bar(&DocState::Empty);
             self.update_action_states(false, false, false, false, false);
@@ -408,6 +459,19 @@ impl JsonlensWindow {
         }
 
         let is_viewing = tab.is_viewing();
+        let is_narrow = imp.is_narrow.get();
+
+        // Contextual chrome: keep the empty state calm and uncluttered.
+        imp.paste_button.set_visible(is_viewing);
+        imp.query_button.set_visible(is_viewing);
+        imp.search_button.set_visible(is_viewing);
+        imp.format_minify_box.set_visible(is_viewing && !is_narrow);
+        imp.status_bar.set_visible(is_viewing);
+
+        // Hide the tab bar on a single empty tab; slide it in for 2+ tabs or an active document.
+        let show_tab_bar = imp.tab_view.n_pages() > 1 || is_viewing;
+        imp.tab_bar.set_autohide(!show_tab_bar);
+
         if is_viewing {
             imp.view_switcher.set_stack(Some(tab.view_stack()));
             imp.title_stack.set_visible_child_name("switcher");

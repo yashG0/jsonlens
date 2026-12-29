@@ -9,9 +9,8 @@
     <property name="width-request">360</property>
     <property name="height-request">294</property>
     <child>
-      <object class="AdwBreakpoint">
+      <object class="AdwBreakpoint" id="narrow_breakpoint">
         <condition>max-width: 640sp</condition>
-        <setter object="format_minify_box" property="visible">False</setter>
         <setter object="view_switcher" property="policy">narrow</setter>
       </object>
     </child>
@@ -37,6 +36,7 @@
                 </child>
                 <child type="start">
                   <object class="GtkButton" id="paste_button">
+                    <property name="visible">False</property>
                     <property name="icon-name">edit-paste-symbolic</property>
                     <property name="tooltip-text" translatable="yes">Paste JSON from Clipboard (Ctrl+V)</property>
                     <property name="action-name">win.paste</property>
@@ -77,6 +77,7 @@
                 </child>
                 <child type="end">
                   <object class="GtkToggleButton" id="query_button">
+                    <property name="visible">False</property>
                     <property name="icon-name">find-location-symbolic</property>
                     <property name="tooltip-text" translatable="yes">JSONPath Query (Ctrl+L)</property>
                     <property name="action-name">win.query</property>
@@ -84,6 +85,7 @@
                 </child>
                 <child type="end">
                   <object class="GtkToggleButton" id="search_button">
+                    <property name="visible">False</property>
                     <property name="icon-name">edit-find-symbolic</property>
                     <property name="tooltip-text" translatable="yes">Search (Ctrl+F)</property>
                     <property name="action-name">win.search</property>
@@ -91,6 +93,7 @@
                 </child>
                 <child type="end">
                   <object class="GtkBox" id="format_minify_box">
+                    <property name="visible">False</property>
                     <style>
                       <class name="linked"/>
                     </style>
@@ -115,7 +118,7 @@
             <child type="top">
               <object class="AdwTabBar" id="tab_bar">
                 <property name="view">tab_view</property>
-                <property name="autohide">False</property>
+                <property name="autohide">True</property>
                 <property name="expand-tabs">True</property>
               </object>
             </child>
@@ -127,6 +130,7 @@
             </property>
             <child type="bottom">
               <object class="GtkBox" id="status_bar">
+                <property name="visible">False</property>
                 <property name="orientation">horizontal</property>
                 <property name="spacing">12</property>
                 <style>
