@@ -36,9 +36,15 @@ pub struct DocumentStats {
     pub parse_duration: Duration,
 }
 
+/// Strips a single leading UTF-8 Byte Order Mark (`\u{FEFF}`) if present.
+pub fn strip_utf8_bom(input: &str) -> &str {
+    input.strip_prefix('\u{FEFF}').unwrap_or(input)
+}
+
 /// Parses raw JSON text while preserving object key order.
+/// A leading UTF-8 BOM (`\u{FEFF}`) is ignored when present.
 pub fn parse_json(input: &str) -> Result<Value, JsonError> {
-    serde_json::from_str(input).map_err(JsonError::from)
+    serde_json::from_str(strip_utf8_bom(input)).map_err(JsonError::from)
 }
 
 /// Parses JSON and collects size, node/key counts, and measured parse duration.
@@ -169,6 +175,21 @@ mod tests {
         assert_eq!(stats.node_count, 6);
         // Keys: "a", "b", "c" = 3
         assert_eq!(stats.key_count, 3);
+    }
+
+    #[test]
+    fn parses_valid_json_with_utf8_bom() {
+        let raw = "\u{FEFF}{\n  \"bom\": true,\n  \"count\": 2\n}";
+        let (value, stats) = parse_json_with_stats(raw).expect("BOM-prefixed JSON should parse");
+        assert_eq!(value["bom"], Value::Bool(true));
+        assert_eq!(value["count"], Value::from(2));
+        assert_eq!(stats.byte_len, raw.len());
+        assert_eq!(stats.node_count, 3);
+        assert_eq!(stats.key_count, 2);
+        assert!(validate_json(raw).is_ok());
+
+        // Only a single leading BOM should be stripped.
+        assert!(parse_json("\u{FEFF}\u{FEFF}{}").is_err());
     }
 
     #[test]

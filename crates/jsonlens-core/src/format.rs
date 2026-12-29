@@ -33,6 +33,13 @@ mod tests {
     }
 
     #[test]
+    fn formats_and_minifies_json_with_utf8_bom() {
+        let raw = "\u{FEFF}{\"z\":1,\"a\":2}";
+        assert_eq!(format_pretty(raw).unwrap(), "{\n  \"z\": 1,\n  \"a\": 2\n}");
+        assert_eq!(format_minified(raw).unwrap(), r#"{"z":1,"a":2}"#);
+    }
+
+    #[test]
     fn invalid_input_returns_error() {
         assert!(format_pretty("{not valid}").is_err());
         assert!(format_minified("{not valid}").is_err());

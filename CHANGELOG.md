@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Modernized `README.md` with logo, badges, CLI usage, and architecture overview
 
 ### Fixed
+- Ignore leading UTF-8 BOM (`\u{FEFF}`) when parsing, validating, and formatting JSON files
 - `AdwBreakpoint` no longer conflicts with contextual `Format | Minify` visibility
 
 ## [1.1.0] - 2026-12-21
