@@ -86,10 +86,14 @@ pub fn value_preview(value: &Value) -> String {
             n => format!("[ {n} items ]"),
         },
         Value::String(s) => {
-            let single_line = s.replace('\n', "\\n").replace('\r', "\\r").replace('\t', "\\t");
+            let single_line = s
+                .replace('\n', "\\n")
+                .replace('\r', "\\r")
+                .replace('\t', "\\t");
             let char_count = single_line.chars().count();
             if char_count > MAX_STRING_PREVIEW_CHARS {
-                let truncated: String = single_line.chars().take(MAX_STRING_PREVIEW_CHARS).collect();
+                let truncated: String =
+                    single_line.chars().take(MAX_STRING_PREVIEW_CHARS).collect();
                 format!("\"{truncated}…\"")
             } else {
                 format!("\"{single_line}\"")
@@ -152,10 +156,19 @@ mod tests {
     fn builds_json_paths_for_simple_and_special_keys() {
         assert_eq!(format_child_path_key("$", "data"), "$.data");
         assert_eq!(format_child_path_key("$.data", "user_id"), "$.data.user_id");
-        assert_eq!(format_child_path_index("$.data.items", 0), "$.data.items[0]");
+        assert_eq!(
+            format_child_path_index("$.data.items", 0),
+            "$.data.items[0]"
+        );
         assert_eq!(format_child_path_key("$", "has-dash"), "$[\"has-dash\"]");
-        assert_eq!(format_child_path_key("$", "with space"), "$[\"with space\"]");
-        assert_eq!(format_child_path_key("$", "123numeric"), "$[\"123numeric\"]");
+        assert_eq!(
+            format_child_path_key("$", "with space"),
+            "$[\"with space\"]"
+        );
+        assert_eq!(
+            format_child_path_key("$", "123numeric"),
+            "$[\"123numeric\"]"
+        );
         assert_eq!(format_child_path_key("$", ""), "$[\"\"]");
     }
 

@@ -141,7 +141,10 @@ mod tests {
         assert_eq!(err.line, 3);
         assert_eq!(err.column, 8);
         assert!(!err.message.contains("at line"));
-        assert_eq!(err.to_string(), format!("Line 3, column 8: {}", err.message));
+        assert_eq!(
+            err.to_string(),
+            format!("Line 3, column 8: {}", err.message)
+        );
     }
 
     #[test]

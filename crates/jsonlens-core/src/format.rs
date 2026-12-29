@@ -20,7 +20,8 @@ mod tests {
     fn pretty_print_preserves_order_and_indents() {
         let raw = r#"{"second":2,"first":{"b":true,"a":null}}"#;
         let formatted = format_pretty(raw).expect("format_pretty should succeed");
-        let expected = "{\n  \"second\": 2,\n  \"first\": {\n    \"b\": true,\n    \"a\": null\n  }\n}";
+        let expected =
+            "{\n  \"second\": 2,\n  \"first\": {\n    \"b\": true,\n    \"a\": null\n  }\n}";
         assert_eq!(formatted, expected);
     }
 

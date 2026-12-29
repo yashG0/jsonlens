@@ -338,8 +338,12 @@ impl<'a> Parser<'a> {
     fn expect(&mut self, expected: char) -> Result<(), QueryError> {
         match self.bump() {
             Some(ch) if ch == expected => Ok(()),
-            Some(ch) => Err(QueryError::new(format!("Expected '{expected}', got '{ch}'"))),
-            None => Err(QueryError::new(format!("Expected '{expected}', got end of query"))),
+            Some(ch) => Err(QueryError::new(format!(
+                "Expected '{expected}', got '{ch}'"
+            ))),
+            None => Err(QueryError::new(format!(
+                "Expected '{expected}', got end of query"
+            ))),
         }
     }
 
@@ -451,7 +455,9 @@ impl<'a> Parser<'a> {
                 } else if let Some(idx) = first {
                     Selector::Index(idx)
                 } else {
-                    return Err(QueryError::new("Expected index, slice, wildcard, or quoted key"));
+                    return Err(QueryError::new(
+                        "Expected index, slice, wildcard, or quoted key",
+                    ));
                 }
             }
             None => return Err(QueryError::new("Unclosed '[' in query")),
@@ -587,8 +593,16 @@ impl<'a> Parser<'a> {
                     self.bump();
                 }
                 while let Some(c) = self.peek() {
-                    if c.is_ascii_digit() || c == '.' || c == 'e' || c == 'E' || c == '+' || c == '-' {
-                        if (c == '+' || c == '-') && !matches!(self.input[..self.pos].chars().last(), Some('e' | 'E')) {
+                    if c.is_ascii_digit()
+                        || c == '.'
+                        || c == 'e'
+                        || c == 'E'
+                        || c == '+'
+                        || c == '-'
+                    {
+                        if (c == '+' || c == '-')
+                            && !matches!(self.input[..self.pos].chars().last(), Some('e' | 'E'))
+                        {
                             break;
                         }
                         self.bump();
@@ -600,7 +614,9 @@ impl<'a> Parser<'a> {
                 serde_json::from_str::<Value>(raw)
                     .map_err(|_| QueryError::new(format!("Invalid number literal '{raw}'")))
             }
-            _ => Err(QueryError::new("Expected literal value in filter expression")),
+            _ => Err(QueryError::new(
+                "Expected literal value in filter expression",
+            )),
         }
     }
 }
@@ -718,7 +734,10 @@ mod tests {
         let doc = sample_doc();
         let titles = evaluate_query(&doc, "$.store.books[*].title").unwrap();
         assert_eq!(titles.match_count, 3);
-        assert_eq!(titles.value, parse_json(r#"["Rust","GTK4","GNOME"]"#).unwrap());
+        assert_eq!(
+            titles.value,
+            parse_json(r#"["Rust","GTK4","GNOME"]"#).unwrap()
+        );
 
         let ids = evaluate_query(&doc, "$..id").unwrap();
         assert_eq!(ids.match_count, 3);
@@ -731,10 +750,15 @@ mod tests {
         let cheap = evaluate_query(&doc, "$.store.books[?@.price < 30].id").unwrap();
         assert_eq!(cheap.value, parse_json("[1, 2]").unwrap());
 
-        let available_expensive =
-            evaluate_query(&doc, "$.store.books[?(@.in_stock == true && @.price > 30)].title")
-                .unwrap();
-        assert_eq!(available_expensive.value, parse_json(r#"["GNOME"]"#).unwrap());
+        let available_expensive = evaluate_query(
+            &doc,
+            "$.store.books[?(@.in_stock == true && @.price > 30)].title",
+        )
+        .unwrap();
+        assert_eq!(
+            available_expensive.value,
+            parse_json(r#"["GNOME"]"#).unwrap()
+        );
 
         let exists = evaluate_query(&doc, "$.store.books[?@.title]").unwrap();
         assert_eq!(exists.match_count, 3);

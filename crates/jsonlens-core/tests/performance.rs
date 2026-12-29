@@ -1,9 +1,7 @@
 use std::time::Instant;
 
 use jsonlens_core::tree::{resolve_value, PathSegment};
-use jsonlens_core::{
-    evaluate_query, format_minified, format_pretty, parse_json_with_stats,
-};
+use jsonlens_core::{evaluate_query, format_minified, format_pretty, parse_json_with_stats};
 
 fn build_large_fixture(item_count: usize) -> String {
     let mut out = String::with_capacity(item_count * 120 + 64);
@@ -47,7 +45,7 @@ fn handles_multi_megabyte_json_fixture() {
     let q_start = Instant::now();
     let active = evaluate_query(&doc, "$.items[?@.active == true].id").expect("query ok");
     let q_elapsed = q_start.elapsed();
-    let expected_active = (25_000 + 2) / 3;
+    let expected_active = 25_000_usize.div_ceil(3);
     assert_eq!(active.match_count, expected_active);
     println!(
         "large fixture: {} bytes, {} nodes, {} keys, parse={:?}, filter_query={:?}",
