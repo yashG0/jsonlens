@@ -42,10 +42,14 @@ Built with **Rust**, **GTK4**, **Libadwaita**, and **GtkSourceView 5**.
 | :---: | :---: |
 | ![Raw View](data/screenshots/raw.png) | ![Tree View Search](data/screenshots/tree-search.png) |
 
+| JSON Lines (Read-Only) | Large-File Mode (46 MB) |
+| :---: | :---: |
+| ![JSON Lines read-only mode](data/screenshots/jsonl.png) | ![Large-file read-only fallback](data/screenshots/large-file.png) |
+
 <div align="center">
   <img src="data/screenshots/query.png" width="80%" alt="JSONPath Query Drawer" />
   <br />
-  <sub>Live JSONPath Query Drawer filtering with instant match count and tree preview</sub>
+  <sub>Live JSONPath Query Drawer with query history popover and filtered tree results</sub>
 </div>
 
 ## Features
