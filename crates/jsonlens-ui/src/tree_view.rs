@@ -226,6 +226,7 @@ pub struct JsonTreeView {
     tree_model: gtk::TreeListModel,
     selection: gtk::SingleSelection,
     list_view: gtk::ListView,
+    breadcrumb_bar: Option<gtk::ScrolledWindow>,
     breadcrumb_box: Option<gtk::Box>,
     invalid_page: adw::StatusPage,
     popover: gtk::PopoverMenu,
@@ -492,7 +493,7 @@ impl JsonTreeView {
             .vexpand(show_breadcrumb)
             .build();
 
-        let breadcrumb_box = if show_breadcrumb {
+        let (breadcrumb_bar, breadcrumb_box) = if show_breadcrumb {
             let bc_box = gtk::Box::builder()
                 .orientation(gtk::Orientation::Horizontal)
                 .spacing(2)
@@ -503,28 +504,32 @@ impl JsonTreeView {
                 .vscrollbar_policy(gtk::PolicyType::Never)
                 .hscrollbar_policy(gtk::PolicyType::Automatic)
                 .hexpand(true)
+                .visible(false)
                 .css_classes(["breadcrumb-strip"])
                 .child(&bc_box)
                 .build();
 
             tree_container.append(&bc_scroll);
 
+            let bc_bar_weak = bc_scroll.downgrade();
             let bc_weak = bc_box.downgrade();
             let list_view_weak = list_view.downgrade();
             let selection_clone = selection.clone();
             selection.connect_selected_item_notify(move |sel| {
-                let (Some(bc), Some(lv)) = (bc_weak.upgrade(), list_view_weak.upgrade()) else {
+                let (Some(bar), Some(bc), Some(lv)) =
+                    (bc_bar_weak.upgrade(), bc_weak.upgrade(), list_view_weak.upgrade())
+                else {
                     return;
                 };
                 let row = sel
                     .selected_item()
                     .and_then(|item| item.downcast::<gtk::TreeListRow>().ok());
-                Self::rebuild_breadcrumbs(&bc, row.as_ref(), &selection_clone, &lv);
+                Self::rebuild_breadcrumbs(&bar, &bc, row.as_ref(), &selection_clone, &lv);
             });
 
-            Some(bc_box)
+            (Some(bc_scroll), Some(bc_box))
         } else {
-            None
+            (None, None)
         };
 
         tree_container.append(&scrolled_window);
@@ -558,6 +563,7 @@ impl JsonTreeView {
             tree_model,
             selection,
             list_view,
+            breadcrumb_bar,
             breadcrumb_box,
             invalid_page,
             popover,
@@ -565,6 +571,7 @@ impl JsonTreeView {
     }
 
     fn rebuild_breadcrumbs(
+        bar: &gtk::ScrolledWindow,
         container: &gtk::Box,
         selected_row: Option<&gtk::TreeListRow>,
         selection: &gtk::SingleSelection,
@@ -575,11 +582,7 @@ impl JsonTreeView {
         }
 
         let Some(row) = selected_row else {
-            let root_label = gtk::Label::builder()
-                .label("$")
-                .css_classes(["dim-label", "breadcrumb-btn"])
-                .build();
-            container.append(&root_label);
+            bar.set_visible(false);
             return;
         };
 
@@ -595,6 +598,14 @@ impl JsonTreeView {
             cursor = current.parent();
         }
         chain.reverse();
+
+        // Hide the breadcrumb strip when only the root "$" node is selected.
+        if chain.len() <= 1 {
+            bar.set_visible(false);
+            return;
+        }
+
+        bar.set_visible(true);
 
         let last_idx = chain.len().saturating_sub(1);
         for (idx, (label, pos)) in chain.into_iter().enumerate() {
@@ -753,8 +764,8 @@ impl JsonTreeView {
         }
 
         self.selection.set_selected(gtk::INVALID_LIST_POSITION);
-        if let Some(ref bc) = self.breadcrumb_box {
-            Self::rebuild_breadcrumbs(bc, None, &self.selection, &self.list_view);
+        if let (Some(ref bar), Some(ref bc)) = (&self.breadcrumb_bar, &self.breadcrumb_box) {
+            Self::rebuild_breadcrumbs(bar, bc, None, &self.selection, &self.list_view);
         }
         self.stack.set_visible_child_name("tree");
     }
@@ -762,8 +773,8 @@ impl JsonTreeView {
     pub fn clear(&self) {
         self.root_store.remove_all();
         self.selection.set_selected(gtk::INVALID_LIST_POSITION);
-        if let Some(ref bc) = self.breadcrumb_box {
-            Self::rebuild_breadcrumbs(bc, None, &self.selection, &self.list_view);
+        if let (Some(ref bar), Some(ref bc)) = (&self.breadcrumb_bar, &self.breadcrumb_box) {
+            Self::rebuild_breadcrumbs(bar, bc, None, &self.selection, &self.list_view);
         }
         self.stack.set_visible_child_name("tree");
     }
