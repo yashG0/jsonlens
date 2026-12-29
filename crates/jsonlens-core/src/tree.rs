@@ -46,6 +46,15 @@ pub fn resolve_value<'a>(root: &'a Value, segments: &[PathSegment]) -> Option<&'
     Some(current)
 }
 
+/// Returns the 0-based position of `segment` within `parent` (key-order preserving).
+pub fn child_index(parent: &Value, segment: &PathSegment) -> Option<usize> {
+    match (parent, segment) {
+        (Value::Object(map), PathSegment::Key(key)) => map.keys().position(|k| k == key),
+        (Value::Array(items), PathSegment::Index(idx)) if *idx < items.len() => Some(*idx),
+        _ => None,
+    }
+}
+
 /// Returns the semantic type classification of a JSON value.
 pub fn value_kind(value: &Value) -> ValueKind {
     match value {

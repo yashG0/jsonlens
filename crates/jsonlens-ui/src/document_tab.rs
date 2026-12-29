@@ -366,6 +366,24 @@ impl DocumentTab {
                 }
             });
 
+        if let Some(tree_search_bar) = self_rc.tree_view.search_bar() {
+            let tab_weak = Rc::downgrade(self_rc);
+            tree_search_bar.connect_search_mode_enabled_notify(move |_| {
+                if let Some(tab) = tab_weak.upgrade() {
+                    (tab.on_state_changed)();
+                }
+            });
+        }
+
+        let tab_weak = Rc::downgrade(self_rc);
+        self_rc
+            .view_stack
+            .connect_visible_child_name_notify(move |_| {
+                if let Some(tab) = tab_weak.upgrade() {
+                    (tab.on_state_changed)();
+                }
+            });
+
         let tab_weak = Rc::downgrade(self_rc);
         self_rc
             .query_revealer
@@ -564,7 +582,11 @@ impl DocumentTab {
     }
 
     pub fn is_search_active(&self) -> bool {
-        self.raw_view.search_bar().is_search_mode()
+        if self.view_stack.visible_child_name().as_deref() == Some("tree") {
+            self.tree_view.is_search_active()
+        } else {
+            self.raw_view.search_bar().is_search_mode()
+        }
     }
 
     pub fn is_query_active(&self) -> bool {
@@ -572,10 +594,11 @@ impl DocumentTab {
     }
 
     pub fn set_search_active(&self, active: bool) {
-        if active && self.view_stack.visible_child_name().as_deref() != Some("raw") {
-            self.view_stack.set_visible_child_name("raw");
+        if self.view_stack.visible_child_name().as_deref() == Some("tree") {
+            self.tree_view.set_search_active(active);
+        } else {
+            self.raw_view.set_search_active(active);
         }
-        self.raw_view.set_search_active(active);
     }
 
     pub fn set_query_active(&self, active: bool) {

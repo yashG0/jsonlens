@@ -1,6 +1,7 @@
 pub mod format;
 pub mod parser;
 pub mod query;
+pub mod search;
 pub mod tree;
 
 pub use format::{format_minified, format_pretty};
@@ -9,4 +10,8 @@ pub use parser::{
     strip_utf8_bom, validate_json, DocumentStats, JsonError,
 };
 pub use query::{evaluate_query, QueryError, QueryResult};
+pub use search::{
+    search_tree, SearchError, TreeMatch, TreeSearchOptions, TreeSearchResult,
+    DEFAULT_MAX_TREE_MATCHES,
+};
 pub use serde_json::Value as JsonValue;
