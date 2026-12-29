@@ -219,7 +219,11 @@ mod tests {
         assert!(!res.cancelled);
         assert!(res.matches.iter().any(|m| {
             m.matched_value
-                && m.path == vec![PathSegment::Key("user".into()), PathSegment::Key("name".into())]
+                && m.path
+                    == vec![
+                        PathSegment::Key("user".into()),
+                        PathSegment::Key("name".into()),
+                    ]
         }));
         assert!(res.matches.iter().any(|m| {
             m.matched_key

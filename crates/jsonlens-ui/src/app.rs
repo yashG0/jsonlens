@@ -189,7 +189,7 @@ impl JsonlensApplication {
             .website("https://github.com/yashG0/jsonlens")
             .issue_url("https://github.com/yashG0/jsonlens/issues")
             .developers(vec!["Yash Gaurkar"])
-            .translator_credits(&gettext("translator-credits"))
+            .translator_credits(gettext("translator-credits"))
             .copyright("© 2026 Yash Gaurkar")
             .license_type(gtk::License::Gpl30)
             .build();

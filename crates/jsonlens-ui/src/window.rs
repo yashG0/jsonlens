@@ -7,7 +7,9 @@ use gettextrs::gettext;
 use gtk::{gdk, gio, glib};
 use jsonlens_core::{format_bytes, format_duration};
 
-use crate::close_guard::{reload_needs_confirmation, CloseChoice, ClosePlan, PromptStep, TabCloseEntry};
+use crate::close_guard::{
+    reload_needs_confirmation, CloseChoice, ClosePlan, PromptStep, TabCloseEntry,
+};
 use crate::document_tab::{DocState, DocumentTab, TabCallbacks};
 
 mod imp {
@@ -722,12 +724,9 @@ impl JsonlensWindow {
                     let obj_weak = window.downgrade();
                     let tab_weak = Rc::downgrade(&tab);
                     glib::spawn_future_local(async move {
-                        let decoded = gio::spawn_blocking(move || {
-                            String::from_utf8(bytes.to_vec())
-                        })
-                        .await;
-                        let (Some(window), Some(tab)) =
-                            (obj_weak.upgrade(), tab_weak.upgrade())
+                        let decoded =
+                            gio::spawn_blocking(move || String::from_utf8(bytes.to_vec())).await;
+                        let (Some(window), Some(tab)) = (obj_weak.upgrade(), tab_weak.upgrade())
                         else {
                             return;
                         };
@@ -788,12 +787,16 @@ impl JsonlensWindow {
             ordered
         };
 
-        let mut plan = ClosePlan::new(ordered_tabs.iter().enumerate().map(|(id, (_, tab))| {
-            TabCloseEntry {
-                id,
-                is_modified: tab.is_modified(),
-            }
-        }));
+        let mut plan =
+            ClosePlan::new(
+                ordered_tabs
+                    .iter()
+                    .enumerate()
+                    .map(|(id, (_, tab))| TabCloseEntry {
+                        id,
+                        is_modified: tab.is_modified(),
+                    }),
+            );
 
         let to_save = loop {
             match plan.next_step() {
@@ -894,11 +897,8 @@ impl JsonlensWindow {
             .await
         {
             Ok(_) => {
-                let clean = tab.mark_saved_if_revision(
-                    saved_revision,
-                    file_name.as_deref(),
-                    file_path,
-                );
+                let clean =
+                    tab.mark_saved_if_revision(saved_revision, file_name.as_deref(), file_path);
                 if clean {
                     self.show_toast(&gettext("Saved file"));
                 } else {
@@ -986,11 +986,7 @@ impl JsonlensWindow {
                     window.show_toast(&gettext("Clipboard does not contain text"));
                 }
                 Err(err) => {
-                    window.show_toast(&format!(
-                        "{}: {}",
-                        gettext("Failed to read clipboard"),
-                        err
-                    ));
+                    window.show_toast(&format!("{}: {}", gettext("Failed to read clipboard"), err));
                 }
             }
         });
@@ -1013,10 +1009,8 @@ impl JsonlensWindow {
                 Ok((bytes, _)) => {
                     let obj_weak = window.downgrade();
                     glib::spawn_future_local(async move {
-                        let decoded = gio::spawn_blocking(move || {
-                            String::from_utf8(bytes.to_vec())
-                        })
-                        .await;
+                        let decoded =
+                            gio::spawn_blocking(move || String::from_utf8(bytes.to_vec())).await;
                         let Some(window) = obj_weak.upgrade() else {
                             return;
                         };

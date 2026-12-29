@@ -24,7 +24,9 @@ pub fn format_pretty_with_value(input: &str) -> Result<(String, Value, DocumentS
 }
 
 /// Minifies JSON and returns the already-parsed value and updated byte-accurate stats.
-pub fn format_minified_with_value(input: &str) -> Result<(String, Value, DocumentStats), JsonError> {
+pub fn format_minified_with_value(
+    input: &str,
+) -> Result<(String, Value, DocumentStats), JsonError> {
     let (value, mut stats) = parse_json_with_stats(input)?;
     let minified = serde_json::to_string(&value).map_err(JsonError::from)?;
     stats = compute_stats(&value, minified.len(), stats.parse_duration);

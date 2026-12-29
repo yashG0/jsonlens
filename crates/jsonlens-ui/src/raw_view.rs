@@ -21,7 +21,8 @@ pub fn should_enable_highlighting(text: &str) -> bool {
     if text.len() > MAX_HIGHLIGHT_BYTES {
         return false;
     }
-    text.split('\n').all(|line| line.len() <= MAX_HIGHLIGHT_LINE_BYTES)
+    text.split('\n')
+        .all(|line| line.len() <= MAX_HIGHLIGHT_LINE_BYTES)
 }
 
 /// Scales validation debounce delay proportionally to document size so large edits stay responsive.
@@ -210,7 +211,13 @@ impl RawView {
             _dark_handler_id: Some(dark_handler_id),
         };
 
-        raw_view.wire_signals(&prev_button, &next_button, &case_toggle, &regex_toggle, &close_button);
+        raw_view.wire_signals(
+            &prev_button,
+            &next_button,
+            &case_toggle,
+            &regex_toggle,
+            &close_button,
+        );
         raw_view
     }
 
@@ -287,14 +294,7 @@ impl RawView {
                         }
                     } else {
                         let start = buffer.start_iter();
-                        Self::step_match(
-                            &view,
-                            &buffer,
-                            &context,
-                            &match_label,
-                            true,
-                            Some(start),
-                        );
+                        Self::step_match(&view, &buffer, &context, &match_label, true, Some(start));
                         if let Some(e) = entry_weak.upgrade() {
                             Self::update_entry_error_state(&e, &context);
                         }
@@ -308,31 +308,33 @@ impl RawView {
             let match_label_weak = self.match_label.downgrade();
             let buffer_weak = self.buffer.downgrade();
             let entry_weak = self.search_entry.downgrade();
-            self.search_context.connect_occurrences_count_notify(move |context| {
-                if let (Some(label), Some(buffer), Some(entry)) = (
-                    match_label_weak.upgrade(),
-                    buffer_weak.upgrade(),
-                    entry_weak.upgrade(),
-                ) {
-                    if entry.text().is_empty() {
-                        label.set_text("");
-                        entry.remove_css_class("error");
-                    } else {
-                        Self::update_match_label(&label, &buffer, context);
-                        Self::update_entry_error_state(&entry, context);
+            self.search_context
+                .connect_occurrences_count_notify(move |context| {
+                    if let (Some(label), Some(buffer), Some(entry)) = (
+                        match_label_weak.upgrade(),
+                        buffer_weak.upgrade(),
+                        entry_weak.upgrade(),
+                    ) {
+                        if entry.text().is_empty() {
+                            label.set_text("");
+                            entry.remove_css_class("error");
+                        } else {
+                            Self::update_match_label(&label, &buffer, context);
+                            Self::update_entry_error_state(&entry, context);
+                        }
                     }
-                }
-            });
+                });
         }
 
         // Regex error highlight.
         {
             let entry_weak = self.search_entry.downgrade();
-            self.search_context.connect_regex_error_notify(move |context| {
-                if let Some(entry) = entry_weak.upgrade() {
-                    Self::update_entry_error_state(&entry, context);
-                }
-            });
+            self.search_context
+                .connect_regex_error_notify(move |context| {
+                    if let Some(entry) = entry_weak.upgrade() {
+                        Self::update_entry_error_state(&entry, context);
+                    }
+                });
         }
 
         // Enter in search entry -> next match.
@@ -669,8 +671,7 @@ impl RawView {
     }
 
     fn update_entry_error_state(entry: &gtk::SearchEntry, context: &sourceview5::SearchContext) {
-        let has_error =
-            context.regex_error().is_some() || context.occurrences_count() == 0;
+        let has_error = context.regex_error().is_some() || context.occurrences_count() == 0;
         if has_error {
             entry.add_css_class("error");
         } else {
@@ -801,8 +802,17 @@ mod tests {
 
     #[test]
     fn scales_validation_debounce_by_size() {
-        assert_eq!(validation_debounce_for_len(1_000), Duration::from_millis(180));
-        assert_eq!(validation_debounce_for_len(600_000), Duration::from_millis(450));
-        assert_eq!(validation_debounce_for_len(3_000_000), Duration::from_millis(800));
+        assert_eq!(
+            validation_debounce_for_len(1_000),
+            Duration::from_millis(180)
+        );
+        assert_eq!(
+            validation_debounce_for_len(600_000),
+            Duration::from_millis(450)
+        );
+        assert_eq!(
+            validation_debounce_for_len(3_000_000),
+            Duration::from_millis(800)
+        );
     }
 }

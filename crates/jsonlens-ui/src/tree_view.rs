@@ -337,8 +337,7 @@ impl TreeSearchState {
                                 entry.remove_css_class("error");
                             }
                             current_idx.set(Some(0));
-                            if let Some(path) =
-                                matches_ref.borrow().first().map(|m| m.path.clone())
+                            if let Some(path) = matches_ref.borrow().first().map(|m| m.path.clone())
                             {
                                 if let Some(lv) = list_view_weak.upgrade() {
                                     reveal_and_select(
@@ -388,7 +387,13 @@ impl TreeSearchState {
         let path_opt = self.matches.borrow().get(next_idx).map(|m| m.path.clone());
         let doc_opt = self.current_doc.borrow().clone();
         if let (Some(path), Some(doc)) = (path_opt, doc_opt) {
-            reveal_and_select(&self.tree_model, &self.selection, &self.list_view, &doc, &path);
+            reveal_and_select(
+                &self.tree_model,
+                &self.selection,
+                &self.list_view,
+                &doc,
+                &path,
+            );
         }
         update_tree_match_label(&self.match_label, next_idx, total, self.truncated.get());
     }
@@ -604,10 +609,7 @@ impl JsonTreeView {
             expander.set_list_row(Some(&tree_row));
             expander.set_hide_expander(!node.is_expandable());
 
-            let Some(row_box) = expander
-                .child()
-                .and_then(|w| w.downcast::<gtk::Box>().ok())
-            else {
+            let Some(row_box) = expander.child().and_then(|w| w.downcast::<gtk::Box>().ok()) else {
                 return;
             };
             let Some(key_label) = row_box
@@ -758,19 +760,27 @@ impl JsonTreeView {
 
             {
                 let st = Rc::clone(&state);
-                state.search_entry.connect_search_changed(move |_| st.schedule_search());
+                state
+                    .search_entry
+                    .connect_search_changed(move |_| st.schedule_search());
             }
             {
                 let st = Rc::clone(&state);
-                state.case_toggle.connect_toggled(move |_| st.schedule_search());
+                state
+                    .case_toggle
+                    .connect_toggled(move |_| st.schedule_search());
             }
             {
                 let st = Rc::clone(&state);
-                state.regex_toggle.connect_toggled(move |_| st.schedule_search());
+                state
+                    .regex_toggle
+                    .connect_toggled(move |_| st.schedule_search());
             }
             {
                 let st = Rc::clone(&state);
-                state.search_entry.connect_activate(move |_| st.step_match(true));
+                state
+                    .search_entry
+                    .connect_activate(move |_| st.step_match(true));
             }
             {
                 let st = Rc::clone(&state);
@@ -852,9 +862,11 @@ impl JsonTreeView {
             let list_view_weak = list_view.downgrade();
             let selection_clone = selection.clone();
             selection.connect_selected_item_notify(move |sel| {
-                let (Some(bar), Some(bc), Some(lv)) =
-                    (bc_bar_weak.upgrade(), bc_weak.upgrade(), list_view_weak.upgrade())
-                else {
+                let (Some(bar), Some(bc), Some(lv)) = (
+                    bc_bar_weak.upgrade(),
+                    bc_weak.upgrade(),
+                    list_view_weak.upgrade(),
+                ) else {
                     return;
                 };
                 let row = sel
@@ -880,7 +892,9 @@ impl JsonTreeView {
         let invalid_page = adw::StatusPage::builder()
             .icon_name("dialog-warning-symbolic")
             .title(gettext("Invalid JSON"))
-            .description(gettext("Fix syntax errors in Raw View to explore the tree."))
+            .description(gettext(
+                "Fix syntax errors in Raw View to explore the tree.",
+            ))
             .child(&switch_button)
             .build();
 
@@ -984,7 +998,10 @@ impl JsonTreeView {
         menu.append_section(None, &copy_section);
 
         let tree_section = gio::Menu::new();
-        tree_section.append(Some(&gettext("Expand Subtree")), Some("tree.expand-subtree"));
+        tree_section.append(
+            Some(&gettext("Expand Subtree")),
+            Some("tree.expand-subtree"),
+        );
         tree_section.append(
             Some(&gettext("Collapse Subtree")),
             Some("tree.collapse-subtree"),
@@ -1006,7 +1023,8 @@ impl JsonTreeView {
             let list_view_weak = list_view.downgrade();
             let on_toast = Rc::clone(on_toast);
             copy_key.connect_activate(move |_, _| {
-                if let (Some(node), Some(lv)) = (current_node(&context_row), list_view_weak.upgrade())
+                if let (Some(node), Some(lv)) =
+                    (current_node(&context_row), list_view_weak.upgrade())
                 {
                     let key = node.copy_key_text();
                     lv.clipboard().set_text(&key);
@@ -1021,7 +1039,8 @@ impl JsonTreeView {
             let list_view_weak = list_view.downgrade();
             let on_toast = Rc::clone(on_toast);
             copy_value.connect_activate(move |_, _| {
-                if let (Some(node), Some(lv)) = (current_node(&context_row), list_view_weak.upgrade())
+                if let (Some(node), Some(lv)) =
+                    (current_node(&context_row), list_view_weak.upgrade())
                 {
                     if let Some(json) = node.raw_value_json() {
                         lv.clipboard().set_text(&json);
@@ -1037,7 +1056,8 @@ impl JsonTreeView {
             let list_view_weak = list_view.downgrade();
             let on_toast = Rc::clone(on_toast);
             copy_path.connect_activate(move |_, _| {
-                if let (Some(node), Some(lv)) = (current_node(&context_row), list_view_weak.upgrade())
+                if let (Some(node), Some(lv)) =
+                    (current_node(&context_row), list_view_weak.upgrade())
                 {
                     let path = node.json_path();
                     lv.clipboard().set_text(&path);
@@ -1212,7 +1232,11 @@ fn reveal_and_select(
 
     let pos = current_row.position();
     selection.set_selected(pos);
-    list_view.scroll_to(pos, gtk::ListScrollFlags::FOCUS | gtk::ListScrollFlags::SELECT, None);
+    list_view.scroll_to(
+        pos,
+        gtk::ListScrollFlags::FOCUS | gtk::ListScrollFlags::SELECT,
+        None,
+    );
 }
 
 fn current_node(context_row: &Rc<RefCell<Option<gtk::TreeListRow>>>) -> Option<JsonNodeObject> {

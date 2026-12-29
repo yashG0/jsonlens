@@ -121,7 +121,9 @@ impl DocumentTab {
 
         // Collapsible bottom JSONPath query drawer.
         let query_entry = gtk::Entry::builder()
-            .placeholder_text(gettext("JSONPath filter, e.g. $.items[?@.active == true].id"))
+            .placeholder_text(gettext(
+                "JSONPath filter, e.g. $.items[?@.active == true].id",
+            ))
             .hexpand(true)
             .css_classes(["query-entry"])
             .build();
@@ -271,9 +273,7 @@ impl DocumentTab {
             let on_toast = Rc::clone(&self.on_toast);
             let btn_weak = copy_result_btn.downgrade();
             copy_result_btn.connect_clicked(move |_| {
-                if let (Some(json), Some(btn)) =
-                    (last_json.borrow().clone(), btn_weak.upgrade())
-                {
+                if let (Some(json), Some(btn)) = (last_json.borrow().clone(), btn_weak.upgrade()) {
                     btn.clipboard().set_text(&json);
                     on_toast(&gettext("Copied query result"));
                 }
@@ -335,7 +335,8 @@ impl DocumentTab {
         self_rc.raw_view.buffer().connect_changed(move |_| {
             if let Some(tab) = tab_weak.upgrade() {
                 if !tab.suppress_modified.get() && tab.is_viewing() {
-                    tab.edit_revision.set(tab.edit_revision.get().wrapping_add(1));
+                    tab.edit_revision
+                        .set(tab.edit_revision.get().wrapping_add(1));
                     tab.is_modified.set(true);
                 }
                 (tab.on_state_changed)();
@@ -622,7 +623,8 @@ impl DocumentTab {
         self.suppress_modified.set(true);
         let highlighted = self.raw_view.set_text(text);
         self.suppress_modified.set(false);
-        self.edit_revision.set(self.edit_revision.get().wrapping_add(1));
+        self.edit_revision
+            .set(self.edit_revision.get().wrapping_add(1));
         self.is_modified.set(false);
         self.raw_view.parse_now();
         let display_title = title
