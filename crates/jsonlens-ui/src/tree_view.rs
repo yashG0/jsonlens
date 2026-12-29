@@ -388,6 +388,9 @@ impl TreeSearchState {
 
                         if total == 0 {
                             current_idx.set(None);
+                            if let Some(lv) = list_view_weak.upgrade() {
+                                apply_match_highlight_classes(&lv, false, false);
+                            }
                             if let Some(lbl) = label_weak.upgrade() {
                                 lbl.set_text(&gettext("No matches"));
                             }
@@ -399,15 +402,19 @@ impl TreeSearchState {
                                 entry.remove_css_class("error");
                             }
                             current_idx.set(Some(0));
-                            if let Some(path) = matches_ref.borrow().first().map(|m| m.path.clone())
-                            {
+                            if let Some(m) = matches_ref.borrow().first() {
                                 if let Some(lv) = list_view_weak.upgrade() {
+                                    apply_match_highlight_classes(
+                                        &lv,
+                                        m.matched_key,
+                                        m.matched_value,
+                                    );
                                     reveal_and_select(
                                         &tree_model,
                                         &selection,
                                         &lv,
                                         &doc_for_reveal,
-                                        &path,
+                                        &m.path,
                                         jsonl_valid_rows.borrow().as_deref(),
                                     );
                                 }
@@ -447,15 +454,16 @@ impl TreeSearchState {
         };
         self.current_idx.set(Some(next_idx));
 
-        let path_opt = self.matches.borrow().get(next_idx).map(|m| m.path.clone());
+        let match_opt = self.matches.borrow().get(next_idx).cloned();
         let doc_opt = self.current_doc.borrow().clone();
-        if let (Some(path), Some(doc)) = (path_opt, doc_opt) {
+        if let (Some(m), Some(doc)) = (match_opt, doc_opt) {
+            apply_match_highlight_classes(&self.list_view, m.matched_key, m.matched_value);
             reveal_and_select(
                 &self.tree_model,
                 &self.selection,
                 &self.list_view,
                 &doc,
-                &path,
+                &m.path,
                 self.jsonl_valid_rows.borrow().as_deref(),
             );
         }
@@ -577,6 +585,7 @@ impl JsonTreeView {
                     .valign(gtk::Align::Center)
                     .ellipsize(gtk::pango::EllipsizeMode::End)
                     .hexpand(true)
+                    .css_classes(["json-value"])
                     .build();
 
                 let row_box = gtk::Box::builder()
@@ -1386,6 +1395,7 @@ impl JsonTreeView {
             st.matches.borrow_mut().clear();
             st.current_idx.set(None);
             st.match_label.set_text("");
+            apply_match_highlight_classes(&self.list_view, false, false);
         }
         self.root_store.remove_all();
         self.selection.set_selected(gtk::INVALID_LIST_POSITION);
@@ -1408,6 +1418,19 @@ impl JsonTreeView {
 impl Drop for JsonTreeView {
     fn drop(&mut self) {
         self.popover.unparent();
+    }
+}
+
+fn apply_match_highlight_classes(list_view: &gtk::ListView, key: bool, value: bool) {
+    if key {
+        list_view.add_css_class("tree-match-key");
+    } else {
+        list_view.remove_css_class("tree-match-key");
+    }
+    if value {
+        list_view.add_css_class("tree-match-value");
+    } else {
+        list_view.remove_css_class("tree-match-value");
     }
 }
 

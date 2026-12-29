@@ -52,6 +52,19 @@ statuspage.empty-status .icon {
     color: @window_fg_color;
 }
 
+.json-tree-list.tree-match-key > row:selected .json-key,
+.json-tree-list.tree-match-key > row:selected .json-key-index {
+    background-color: alpha(@warning_color, 0.25);
+    border-radius: 3px;
+    padding: 0 3px;
+}
+
+.json-tree-list.tree-match-value > row:selected .json-value {
+    background-color: alpha(@accent_bg_color, 0.26);
+    border-radius: 3px;
+    padding: 0 3px;
+}
+
 /* Light theme semantic JSON tokens */
 .json-key {
     color: @window_fg_color;
