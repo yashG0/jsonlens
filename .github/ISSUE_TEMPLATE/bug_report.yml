@@ -1,0 +1,45 @@
+name: Bug Report
+description: Report a bug or visual glitch in JsonLens
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: What happened, and what did you expect to happen?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Open JsonLens
+        2. Load file ...
+        3. Click ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: JsonLens Version
+      placeholder: e.g. v1.1.0
+    validations:
+      required: true
+  - type: dropdown
+    id: install-method
+    attributes:
+      label: Installation Method
+      options:
+        - Meson / Local build
+        - Flatpak
+        - Distro package
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: OS/distro, GNOME version, Wayland/X11, Light/Dark theme
+      placeholder: "Arch Linux, GNOME 50, Wayland, Dark theme"
