@@ -8,6 +8,7 @@ use gettextrs::gettext;
 use gtk::{gdk, gio, glib};
 use jsonlens_core::{DocumentStats, JsonError, JsonValue};
 
+use crate::close_guard::should_mark_clean_after_save;
 use crate::raw_view::RawView;
 use crate::tree_view::JsonTreeView;
 
@@ -46,6 +47,7 @@ pub struct DocumentTab {
     title: RefCell<String>,
     file_path: RefCell<Option<String>>,
     is_modified: Cell<bool>,
+    edit_revision: Cell<u64>,
     suppress_modified: Cell<bool>,
     on_state_changed: Rc<dyn Fn()>,
     on_toast: Rc<dyn Fn(&str)>,
@@ -213,6 +215,7 @@ impl DocumentTab {
             title: RefCell::new(gettext("Untitled")),
             file_path: RefCell::new(None),
             is_modified: Cell::new(false),
+            edit_revision: Cell::new(0),
             suppress_modified: Cell::new(false),
             on_state_changed,
             on_toast,
@@ -330,6 +333,7 @@ impl DocumentTab {
         self_rc.raw_view.buffer().connect_changed(move |_| {
             if let Some(tab) = tab_weak.upgrade() {
                 if !tab.suppress_modified.get() && tab.is_viewing() {
+                    tab.edit_revision.set(tab.edit_revision.get().wrapping_add(1));
                     tab.is_modified.set(true);
                 }
                 (tab.on_state_changed)();
@@ -514,19 +518,35 @@ impl DocumentTab {
         self.is_modified.get()
     }
 
+    pub fn edit_revision(&self) -> u64 {
+        self.edit_revision.get()
+    }
+
     pub fn raw_text(&self) -> String {
         self.raw_view.text()
     }
 
-    pub fn mark_saved(&self, title: Option<&str>, file_path: Option<String>) {
+    /// Updates saved metadata and clears the modified flag only if no edits
+    /// happened after `saved_revision` was captured.
+    /// Returns `true` if the tab is clean after the save.
+    pub fn mark_saved_if_revision(
+        &self,
+        saved_revision: u64,
+        title: Option<&str>,
+        file_path: Option<String>,
+    ) -> bool {
         if let Some(name) = title.filter(|t| !t.is_empty()) {
             self.title.replace(name.to_owned());
         }
         if file_path.is_some() {
             self.file_path.replace(file_path);
         }
-        self.is_modified.set(false);
+        let clean = should_mark_clean_after_save(saved_revision, self.edit_revision.get());
+        if clean {
+            self.is_modified.set(false);
+        }
         (self.on_state_changed)();
+        clean
     }
 
     pub fn is_empty(&self) -> bool {
@@ -577,6 +597,7 @@ impl DocumentTab {
         self.suppress_modified.set(true);
         self.raw_view.set_text(text);
         self.suppress_modified.set(false);
+        self.edit_revision.set(self.edit_revision.get().wrapping_add(1));
         self.is_modified.set(false);
         self.raw_view.parse_now();
         let display_title = title

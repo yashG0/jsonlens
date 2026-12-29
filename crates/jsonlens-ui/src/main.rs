@@ -1,4 +1,5 @@
 mod app;
+mod close_guard;
 mod config;
 mod document_tab;
 mod raw_view;
