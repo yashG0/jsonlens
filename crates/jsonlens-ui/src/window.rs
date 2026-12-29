@@ -12,6 +12,17 @@ use crate::close_guard::{
 };
 use crate::document_tab::{DocState, DocumentTab, TabCallbacks};
 
+#[derive(Default, Clone, Copy)]
+struct ActionFlags {
+    is_viewing: bool,
+    has_content: bool,
+    has_file: bool,
+    is_jsonl: bool,
+    can_jump: bool,
+    search_active: bool,
+    query_active: bool,
+}
+
 mod imp {
     use super::*;
 
@@ -518,7 +529,7 @@ impl JsonlensWindow {
             imp.tab_bar.set_autohide(true);
             self.set_title(Some("JsonLens"));
             self.update_status_bar(&DocState::Empty);
-            self.update_action_states(false, false, false, false, false, false);
+            self.update_action_states(ActionFlags::default());
             return;
         };
 
@@ -538,13 +549,15 @@ impl JsonlensWindow {
         }
 
         let is_viewing = tab.is_viewing();
+        let is_jsonl = tab.is_jsonl();
         let is_narrow = imp.is_narrow.get();
 
         // Contextual chrome: keep the empty state calm and uncluttered.
         imp.paste_button.set_visible(is_viewing);
         imp.query_button.set_visible(is_viewing);
         imp.search_button.set_visible(is_viewing);
-        imp.format_minify_box.set_visible(is_viewing && !is_narrow);
+        imp.format_minify_box
+            .set_visible(is_viewing && !is_jsonl && !is_narrow);
         imp.status_bar.set_visible(is_viewing);
 
         // Hide the tab bar on a single empty tab; slide it in for 2+ tabs or an active document.
@@ -562,14 +575,15 @@ impl JsonlensWindow {
         }
 
         self.update_status_bar(&tab.doc_state());
-        self.update_action_states(
+        self.update_action_states(ActionFlags {
             is_viewing,
-            tab.has_raw_content(),
+            has_content: tab.has_raw_content(),
             has_file,
-            tab.is_jump_available(),
-            tab.is_search_active(),
-            tab.is_query_active(),
-        );
+            is_jsonl,
+            can_jump: tab.is_jump_available(),
+            search_active: tab.is_search_active(),
+            query_active: tab.is_query_active(),
+        });
     }
 
     fn update_status_bar(&self, state: &DocState) {
@@ -605,38 +619,67 @@ impl JsonlensWindow {
                 imp.status_label.add_css_class("status-invalid");
                 imp.stats_label.set_text("");
             }
+            DocState::JsonLines {
+                valid_count,
+                error_count,
+                stats,
+            } => {
+                if *error_count == 0 {
+                    imp.status_label
+                        .set_text(&gettext("JSON Lines (read-only)"));
+                    imp.status_label.add_css_class("status-valid");
+                    imp.stats_label.set_text(&format!(
+                        "{} · {} records · {}",
+                        format_bytes(stats.byte_len),
+                        valid_count,
+                        format_duration(stats.parse_duration),
+                    ));
+                } else {
+                    imp.status_label.set_text(&format!(
+                        "{} · {} invalid",
+                        gettext("JSON Lines (read-only)"),
+                        error_count,
+                    ));
+                    imp.status_label.add_css_class("status-invalid");
+                    imp.stats_label.set_text(&format!(
+                        "{} · {} valid · {} errors · {}",
+                        format_bytes(stats.byte_len),
+                        valid_count,
+                        error_count,
+                        format_duration(stats.parse_duration),
+                    ));
+                }
+            }
         }
     }
 
-    fn update_action_states(
-        &self,
-        is_viewing: bool,
-        has_content: bool,
-        has_file: bool,
-        can_jump: bool,
-        search_active: bool,
-        query_active: bool,
-    ) {
+    fn update_action_states(&self, flags: ActionFlags) {
         if let Some(action) = self
             .lookup_action("jump-view")
             .and_then(|a| a.downcast::<gio::SimpleAction>().ok())
         {
-            action.set_enabled(can_jump);
+            action.set_enabled(flags.can_jump);
         }
-        for name in ["format", "minify", "save-as", "copy-document"] {
+        for name in ["format", "minify", "save-as"] {
             if let Some(action) = self
                 .lookup_action(name)
                 .and_then(|a| a.downcast::<gio::SimpleAction>().ok())
             {
-                action.set_enabled(has_content);
+                action.set_enabled(flags.has_content && !flags.is_jsonl);
             }
+        }
+        if let Some(action) = self
+            .lookup_action("copy-document")
+            .and_then(|a| a.downcast::<gio::SimpleAction>().ok())
+        {
+            action.set_enabled(flags.has_content);
         }
 
         if let Some(action) = self
             .lookup_action("reload")
             .and_then(|a| a.downcast::<gio::SimpleAction>().ok())
         {
-            action.set_enabled(has_file);
+            action.set_enabled(flags.has_file);
         }
 
         for name in ["search", "query", "view-tree", "view-raw"] {
@@ -644,7 +687,7 @@ impl JsonlensWindow {
                 .lookup_action(name)
                 .and_then(|a| a.downcast::<gio::SimpleAction>().ok())
             {
-                action.set_enabled(is_viewing);
+                action.set_enabled(flags.is_viewing);
             }
         }
 
@@ -652,8 +695,8 @@ impl JsonlensWindow {
             .lookup_action("search")
             .and_then(|a| a.downcast::<gio::SimpleAction>().ok())
         {
-            if action.state().and_then(|s| s.get::<bool>()) != Some(search_active) {
-                action.set_state(&search_active.to_variant());
+            if action.state().and_then(|s| s.get::<bool>()) != Some(flags.search_active) {
+                action.set_state(&flags.search_active.to_variant());
             }
         }
 
@@ -661,8 +704,8 @@ impl JsonlensWindow {
             .lookup_action("query")
             .and_then(|a| a.downcast::<gio::SimpleAction>().ok())
         {
-            if action.state().and_then(|s| s.get::<bool>()) != Some(query_active) {
-                action.set_state(&query_active.to_variant());
+            if action.state().and_then(|s| s.get::<bool>()) != Some(flags.query_active) {
+                action.set_state(&flags.query_active.to_variant());
             }
         }
     }
@@ -933,6 +976,12 @@ impl JsonlensWindow {
         let Some(tab) = self.active_tab() else {
             return;
         };
+        if tab.is_jsonl() {
+            self.show_toast(&gettext(
+                "JSON Lines files open read-only to preserve line formatting",
+            ));
+            return;
+        }
         let obj_weak = self.downgrade();
         let tab_weak = Rc::downgrade(&tab);
         glib::spawn_future_local(async move {
@@ -954,6 +1003,9 @@ impl JsonlensWindow {
         json_filter.add_pattern("*.json");
         json_filter.add_pattern("*.geojson");
         json_filter.add_pattern("*.jsonl");
+        json_filter.add_pattern("*.ndjson");
+        json_filter.add_mime_type("application/x-ndjson");
+        json_filter.add_mime_type("application/jsonl");
 
         let all_filter = gtk::FileFilter::new();
         all_filter.set_name(Some(&gettext("All Files")));
@@ -1062,6 +1114,12 @@ impl JsonlensWindow {
         let Some(tab) = self.active_tab() else {
             return;
         };
+        if tab.is_jsonl() {
+            self.show_toast(&gettext(
+                "Format and Minify are disabled for JSON Lines files",
+            ));
+            return;
+        }
         let text = tab.raw_view().text();
         if text.trim().is_empty() {
             return;

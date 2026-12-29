@@ -54,6 +54,7 @@ pub struct RawView {
     validation_gen: Rc<Cell<u64>>,
     pending_timeout: Rc<RefCell<Option<glib::SourceId>>>,
     on_parsed: Rc<RefCell<Option<ParsedCallback>>>,
+    jsonl_mode: Rc<Cell<bool>>,
     _dark_handler_id: Option<glib::SignalHandlerId>,
 }
 
@@ -195,6 +196,7 @@ impl RawView {
         let validation_gen = Rc::new(Cell::new(0u64));
         let pending_timeout: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
         let on_parsed: Rc<RefCell<Option<ParsedCallback>>> = Rc::new(RefCell::new(None));
+        let jsonl_mode = Rc::new(Cell::new(false));
 
         let raw_view = Self {
             container,
@@ -211,6 +213,7 @@ impl RawView {
             validation_gen,
             pending_timeout,
             on_parsed,
+            jsonl_mode,
             _dark_handler_id: Some(dark_handler_id),
         };
 
@@ -254,8 +257,12 @@ impl RawView {
             let validation_gen = Rc::clone(&self.validation_gen);
             let pending_timeout = Rc::clone(&self.pending_timeout);
             let on_parsed = Rc::clone(&self.on_parsed);
+            let jsonl_mode = Rc::clone(&self.jsonl_mode);
 
             self.buffer.connect_changed(move |_| {
+                if jsonl_mode.get() {
+                    return;
+                }
                 Self::schedule_validation(
                     &buffer_weak,
                     &banner_weak,
@@ -763,6 +770,20 @@ impl RawView {
             next_gen,
             &self.on_parsed,
         );
+    }
+
+    pub fn set_jsonl_mode(&self, enabled: bool) {
+        self.jsonl_mode.set(enabled);
+        self.view.set_editable(!enabled);
+        self.view.set_cursor_visible(true);
+        if enabled {
+            self.cancel_pending_validation();
+        }
+    }
+
+    pub fn clear_error_banner(&self) {
+        self.current_error.borrow_mut().take();
+        self.error_banner.set_revealed(false);
     }
 
     pub fn show_error(&self, err: JsonError) {

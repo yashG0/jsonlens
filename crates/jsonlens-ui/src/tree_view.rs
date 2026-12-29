@@ -27,11 +27,12 @@ const TYPE_CSS_CLASSES: &[&str] = &[
 ];
 
 struct NodeData {
-    doc: Arc<JsonValue>,
+    doc: Option<Arc<JsonValue>>,
     segments: Vec<PathSegment>,
     key_display: String,
     raw_key: Option<String>,
     is_index: bool,
+    is_error: bool,
     value_preview: String,
     value_kind: ValueKind,
     child_count: usize,
@@ -73,15 +74,49 @@ impl JsonNodeObject {
         let value_kind = value_kind(&doc);
         let child_count = child_count(&doc);
         Self::from_data(NodeData {
-            doc,
+            doc: Some(doc),
             segments: Vec::new(),
             key_display: "$".to_string(),
             raw_key: None,
             is_index: true,
+            is_error: false,
             value_preview,
             value_kind,
             child_count,
             json_path: "$".to_string(),
+        })
+    }
+
+    pub fn new_jsonl_record(line_number: usize, doc: Arc<JsonValue>) -> Self {
+        let value_preview = value_preview(&doc);
+        let value_kind = value_kind(&doc);
+        let child_count = child_count(&doc);
+        Self::from_data(NodeData {
+            doc: Some(doc),
+            segments: Vec::new(),
+            key_display: format!("Line {line_number}:"),
+            raw_key: Some(format!("Line {line_number}")),
+            is_index: true,
+            is_error: false,
+            value_preview,
+            value_kind,
+            child_count,
+            json_path: format!("$[line {line_number}]"),
+        })
+    }
+
+    pub fn new_jsonl_error(line_number: usize, err: &JsonError) -> Self {
+        Self::from_data(NodeData {
+            doc: None,
+            segments: Vec::new(),
+            key_display: format!("Line {line_number}:"),
+            raw_key: Some(format!("Line {line_number}")),
+            is_index: true,
+            is_error: true,
+            value_preview: format!("⚠ {}", err.message),
+            value_kind: ValueKind::Null,
+            child_count: 0,
+            json_path: format!("$[line {line_number}]"),
         })
     }
 
@@ -113,6 +148,14 @@ impl JsonNodeObject {
             .borrow()
             .as_ref()
             .is_some_and(|d| d.is_index)
+    }
+
+    pub fn is_error(&self) -> bool {
+        self.imp()
+            .data
+            .borrow()
+            .as_ref()
+            .is_some_and(|d| d.is_error)
     }
 
     pub fn value_preview(&self) -> String {
@@ -167,7 +210,8 @@ impl JsonNodeObject {
     pub fn raw_value_json(&self) -> Option<String> {
         let borrow = self.imp().data.borrow();
         let data = borrow.as_ref()?;
-        let val = resolve_value(&data.doc, &data.segments)?;
+        let doc = data.doc.as_ref()?;
+        let val = resolve_value(doc, &data.segments)?;
         Some(raw_value_json(val))
     }
 
@@ -175,7 +219,8 @@ impl JsonNodeObject {
     pub fn build_children_model(&self) -> Option<gio::ListModel> {
         let borrow = self.imp().data.borrow();
         let data = borrow.as_ref()?;
-        let value = resolve_value(&data.doc, &data.segments)?;
+        let doc = data.doc.as_ref()?;
+        let value = resolve_value(doc, &data.segments)?;
         if !is_expandable(value) {
             return None;
         }
@@ -189,11 +234,12 @@ impl JsonNodeObject {
                     segments.push(PathSegment::Key(key.clone()));
 
                     let node = Self::from_data(NodeData {
-                        doc: Arc::clone(&data.doc),
+                        doc: Some(Arc::clone(doc)),
                         segments,
                         key_display: format!("{key}:"),
                         raw_key: Some(key.clone()),
                         is_index: false,
+                        is_error: false,
                         value_preview: value_preview(child_val),
                         value_kind: value_kind(child_val),
                         child_count: child_count(child_val),
@@ -209,11 +255,12 @@ impl JsonNodeObject {
                     segments.push(PathSegment::Index(idx));
 
                     let node = Self::from_data(NodeData {
-                        doc: Arc::clone(&data.doc),
+                        doc: Some(Arc::clone(doc)),
                         segments,
                         key_display: format!("[{idx}]"),
                         raw_key: None,
                         is_index: true,
+                        is_error: false,
                         value_preview: value_preview(child_val),
                         value_kind: value_kind(child_val),
                         child_count: child_count(child_val),
@@ -248,6 +295,7 @@ struct TreeSearchState {
     cancel_flag: Rc<RefCell<Arc<AtomicBool>>>,
     pending_timeout: Rc<RefCell<Option<glib::SourceId>>>,
     current_doc: Rc<RefCell<Option<Arc<JsonValue>>>>,
+    jsonl_valid_rows: Rc<RefCell<Option<Vec<u32>>>>,
     tree_model: gtk::TreeListModel,
     selection: gtk::SingleSelection,
     list_view: gtk::ListView,
@@ -306,6 +354,7 @@ impl TreeSearchState {
         let selection = self.selection.clone();
         let list_view_weak = self.list_view.downgrade();
         let doc_for_reveal = Arc::clone(&doc);
+        let jsonl_valid_rows = Rc::clone(&self.jsonl_valid_rows);
 
         let source_id = glib::timeout_add_local_once(TREE_SEARCH_DEBOUNCE, move || {
             pending_timeout.borrow_mut().take();
@@ -359,6 +408,7 @@ impl TreeSearchState {
                                         &lv,
                                         &doc_for_reveal,
                                         &path,
+                                        jsonl_valid_rows.borrow().as_deref(),
                                     );
                                 }
                             }
@@ -406,6 +456,7 @@ impl TreeSearchState {
                 &self.list_view,
                 &doc,
                 &path,
+                self.jsonl_valid_rows.borrow().as_deref(),
             );
         }
         update_tree_match_label(&self.match_label, next_idx, total, self.truncated.get());
@@ -662,7 +713,12 @@ impl JsonTreeView {
             for class in TYPE_CSS_CLASSES {
                 value_label.remove_css_class(class);
             }
-            value_label.add_css_class(node.value_kind().css_class());
+            value_label.remove_css_class("status-invalid");
+            if node.is_error() {
+                value_label.add_css_class("status-invalid");
+            } else {
+                value_label.add_css_class(node.value_kind().css_class());
+            }
             value_label.set_text(&node.value_preview());
         });
 
@@ -800,6 +856,7 @@ impl JsonTreeView {
                 cancel_flag: Rc::new(RefCell::new(Arc::new(AtomicBool::new(false)))),
                 pending_timeout: Rc::new(RefCell::new(None)),
                 current_doc: Rc::new(RefCell::new(None)),
+                jsonl_valid_rows: Rc::new(RefCell::new(None)),
                 tree_model: tree_model.clone(),
                 selection: selection.clone(),
                 list_view: list_view.clone(),
@@ -1244,6 +1301,7 @@ impl JsonTreeView {
                 &self.list_view,
                 &doc,
                 path,
+                None,
             );
         }
     }
@@ -1254,6 +1312,7 @@ impl JsonTreeView {
         if let Some(ref st) = self.search_state {
             st.cancel_in_flight();
             st.current_doc.replace(Some(Arc::clone(&doc)));
+            st.jsonl_valid_rows.borrow_mut().take();
             if st.search_bar.is_search_mode() && !st.search_entry.text().is_empty() {
                 st.schedule_search();
             }
@@ -1276,11 +1335,54 @@ impl JsonTreeView {
         self.stack.set_visible_child_name("tree");
     }
 
+    /// Populates the tree with JSON Lines records, keeping exact physical line numbers and
+    /// displaying invalid lines inline without hiding valid records.
+    pub fn set_jsonl_records(&self, doc: &jsonlens_core::JsonlDocument) {
+        let search_doc = Arc::new(doc.valid_values_array());
+        self.current_doc.replace(Some(Arc::clone(&search_doc)));
+
+        let mut nodes = Vec::with_capacity(doc.records.len());
+        let mut valid_rows = Vec::with_capacity(doc.valid_count);
+        for (pos, record) in doc.records.iter().enumerate() {
+            match &record.result {
+                Ok(value) => {
+                    valid_rows.push(pos as u32);
+                    nodes.push(JsonNodeObject::new_jsonl_record(
+                        record.line_number,
+                        Arc::new(value.clone()),
+                    ));
+                }
+                Err(err) => {
+                    nodes.push(JsonNodeObject::new_jsonl_error(record.line_number, err));
+                }
+            }
+        }
+
+        if let Some(ref st) = self.search_state {
+            st.cancel_in_flight();
+            st.current_doc.replace(Some(search_doc));
+            st.jsonl_valid_rows.replace(Some(valid_rows));
+            if st.search_bar.is_search_mode() && !st.search_entry.text().is_empty() {
+                st.schedule_search();
+            }
+        }
+
+        let existing = self.root_store.n_items();
+        self.root_store.splice(0, existing, &nodes);
+
+        self.selection.set_selected(gtk::INVALID_LIST_POSITION);
+        if let (Some(ref bar), Some(ref bc)) = (&self.breadcrumb_bar, &self.breadcrumb_box) {
+            Self::rebuild_breadcrumbs(bar, bc, None, &self.selection, &self.list_view);
+        }
+        self.stack.set_visible_child_name("tree");
+    }
+
     pub fn clear(&self) {
         self.current_doc.borrow_mut().take();
         if let Some(ref st) = self.search_state {
             st.cancel_in_flight();
             st.current_doc.borrow_mut().take();
+            st.jsonl_valid_rows.borrow_mut().take();
             st.matches.borrow_mut().clear();
             st.current_idx.set(None);
             st.match_label.set_text("");
@@ -1327,13 +1429,30 @@ fn reveal_and_select(
     list_view: &gtk::ListView,
     root_doc: &JsonValue,
     path: &[PathSegment],
+    jsonl_valid_rows: Option<&[u32]>,
 ) {
-    let Some(mut current_row) = tree_model.child_row(0) else {
-        return;
+    let (mut current_row, mut current_val, segments) = if let Some(valid_rows) = jsonl_valid_rows {
+        let Some(PathSegment::Index(valid_idx)) = path.first() else {
+            return;
+        };
+        let Some(&root_pos) = valid_rows.get(*valid_idx) else {
+            return;
+        };
+        let Some(row) = tree_model.child_row(root_pos) else {
+            return;
+        };
+        let Some(val) = root_doc.get(*valid_idx) else {
+            return;
+        };
+        (row, val, &path[1..])
+    } else {
+        let Some(row) = tree_model.child_row(0) else {
+            return;
+        };
+        (row, root_doc, path)
     };
-    let mut current_val = root_doc;
 
-    for segment in path {
+    for segment in segments {
         if !current_row.is_expandable() {
             return;
         }

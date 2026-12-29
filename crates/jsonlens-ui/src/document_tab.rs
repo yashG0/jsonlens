@@ -23,6 +23,11 @@ pub enum DocState {
     Empty,
     Valid(DocumentStats),
     Invalid(JsonError),
+    JsonLines {
+        valid_count: usize,
+        error_count: usize,
+        stats: DocumentStats,
+    },
 }
 
 pub struct TabCallbacks {
@@ -51,6 +56,7 @@ pub struct DocumentTab {
     pending_query_timeout: Rc<RefCell<Option<glib::SourceId>>>,
     title: RefCell<String>,
     file_path: RefCell<Option<String>>,
+    is_jsonl: Cell<bool>,
     is_modified: Cell<bool>,
     edit_revision: Cell<u64>,
     suppress_modified: Cell<bool>,
@@ -226,6 +232,7 @@ impl DocumentTab {
             pending_query_timeout,
             title: RefCell::new(gettext("Untitled")),
             file_path: RefCell::new(None),
+            is_jsonl: Cell::new(false),
             is_modified: Cell::new(false),
             edit_revision: Cell::new(0),
             suppress_modified: Cell::new(false),
@@ -562,6 +569,10 @@ impl DocumentTab {
         self.file_path.borrow().clone()
     }
 
+    pub fn is_jsonl(&self) -> bool {
+        self.is_jsonl.get()
+    }
+
     pub fn is_modified(&self) -> bool {
         self.is_modified.get()
     }
@@ -646,14 +657,23 @@ impl DocumentTab {
         }
     }
 
-    pub fn load_text(&self, text: &str, title: Option<&str>, file_path: Option<String>) {
+    pub fn load_text(self: &Rc<Self>, text: &str, title: Option<&str>, file_path: Option<String>) {
+        let jsonl = file_path
+            .as_deref()
+            .is_some_and(jsonlens_core::is_jsonl_path)
+            || title.is_some_and(jsonlens_core::is_jsonl_path);
+
+        self.is_jsonl.set(jsonl);
+        self.raw_view.set_jsonl_mode(jsonl);
         self.suppress_modified.set(true);
         let highlighted = self.raw_view.set_text(text);
         self.suppress_modified.set(false);
         self.edit_revision
             .set(self.edit_revision.get().wrapping_add(1));
         self.is_modified.set(false);
-        self.raw_view.parse_now();
+        self.cached_spans.borrow_mut().take();
+        self.last_parsed_revision.set(None);
+
         let display_title = title
             .filter(|t| !t.is_empty())
             .map(ToOwned::to_owned)
@@ -661,6 +681,46 @@ impl DocumentTab {
         self.title.replace(display_title);
         self.file_path.replace(file_path);
         self.content_stack.set_visible_child_name("viewer");
+
+        if jsonl {
+            self.raw_view.clear_error_banner();
+            self.tree_view.set_show_in_raw_enabled(false);
+            let owned = text.to_owned();
+            let rev = self.edit_revision.get();
+            let tab_weak = Rc::downgrade(self);
+            glib::spawn_future_local(async move {
+                let parsed = gio::spawn_blocking(move || jsonlens_core::parse_jsonl(&owned)).await;
+                let Some(tab) = tab_weak.upgrade() else {
+                    return;
+                };
+                if !tab.is_jsonl.get() || tab.edit_revision.get() != rev {
+                    return;
+                }
+                let Ok(doc) = parsed else {
+                    return;
+                };
+                let stats = doc.stats();
+                let search_doc = Arc::new(doc.valid_values_array());
+                tab.current_doc.borrow_mut().replace(search_doc);
+                tab.tree_view.set_jsonl_records(&doc);
+                if let Some(first_err) = doc.first_error.clone() {
+                    tab.raw_view.show_error(first_err);
+                } else {
+                    tab.raw_view.clear_error_banner();
+                }
+                tab.doc_state.replace(DocState::JsonLines {
+                    valid_count: doc.valid_count,
+                    error_count: doc.error_count,
+                    stats,
+                });
+                tab.schedule_query();
+                (tab.on_state_changed)();
+            });
+            (self.on_toast)(&gettext("Opened JSON Lines in read-only safe mode"));
+        } else {
+            self.raw_view.parse_now();
+        }
+
         if !highlighted {
             (self.on_toast)(&gettext(
                 "Syntax highlighting paused for large or long-line JSON",
@@ -670,7 +730,8 @@ impl DocumentTab {
     }
 
     pub fn is_jump_available(&self) -> bool {
-        self.is_viewing()
+        !self.is_jsonl.get()
+            && self.is_viewing()
             && matches!(self.doc_state.borrow().clone(), DocState::Valid(_))
             && self.last_parsed_revision.get() == Some(self.edit_revision.get())
     }
