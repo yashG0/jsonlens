@@ -47,6 +47,7 @@ pub struct RawView {
     match_label: gtk::Label,
     view: sourceview5::View,
     buffer: sourceview5::Buffer,
+    json_language: Option<sourceview5::Language>,
     search_settings: sourceview5::SearchSettings,
     search_context: sourceview5::SearchContext,
     current_error: Rc<RefCell<Option<JsonError>>>,
@@ -59,8 +60,9 @@ pub struct RawView {
 impl RawView {
     pub fn new() -> Self {
         let buffer = sourceview5::Buffer::new(None);
-        if let Some(lang) = sourceview5::LanguageManager::default().language("json") {
-            buffer.set_language(Some(&lang));
+        let json_language = sourceview5::LanguageManager::default().language("json");
+        if let Some(ref lang) = json_language {
+            buffer.set_language(Some(lang));
             buffer.set_highlight_syntax(true);
         }
 
@@ -202,6 +204,7 @@ impl RawView {
             match_label,
             view,
             buffer,
+            json_language,
             search_settings,
             search_context,
             current_error,
@@ -710,11 +713,17 @@ impl RawView {
     /// Returns `true` if syntax highlighting is enabled for the new text.
     pub fn set_text(&self, text: &str) -> bool {
         let highlight = should_enable_highlighting(text);
-        self.buffer.set_highlight_syntax(highlight);
+        if highlight {
+            self.buffer.set_language(self.json_language.as_ref());
+            self.buffer.set_highlight_syntax(true);
+        } else {
+            // Detach language completely so GtkSourceContextEngine stops scanning long lines.
+            self.buffer.set_highlight_syntax(false);
+            self.buffer.set_language(None);
+        }
 
-        self.buffer.begin_user_action();
+        // sourceview5::Buffer::set_text is already an irreversible action; don't wrap in user_action.
         self.buffer.set_text(text);
-        self.buffer.end_user_action();
 
         let start = self.buffer.start_iter();
         self.buffer.place_cursor(&start);
