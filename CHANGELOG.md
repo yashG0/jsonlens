@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [1.3.0] - 2026-12-29
 
 ### Added
+- **Large-File Read-Only Mode (`> 1 MiB` or line `> 100 KB`)**: Skips `GtkTextBuffer::set_text()` completely, retains the original bytes as `Arc<str>`, shows an `AdwSpinner` while parsing off-thread, and opens straight into **Tree View**. Raw View shows `"File too large to edit"` with **Copy** and **Save As…** buttons; **Format**, **Minify**, and **Jump** are disabled while **Save As…**, **Copy**, **Query**, **Search**, and **Reload** operate on the retained source text (`10 MB` single-line stall: `3,432.8 ms` → `19.4 ms`, `46 MB` opens cleanly with zero buffer copy)
 - **Tree Search** (`Ctrl+F`): Keys / Values scope toggle buttons, result-limit tooltip (`10,000` matches cap), and edge-case tests for empty, deep, duplicate-key, and Unicode inputs
 - **Jump Between Views** (`Ctrl+G`): **Show in Raw** (Tree context menu & menu) and **Show in Tree** backed by a lazy, iterative flat-arena `SpanIndex` (`jsonlens-core::spans`) with UTF-8 BOM, escape, surrogate-pair, Unicode, and duplicate-key last-write-wins accuracy; disabled while invalid or stale
 - **JSON Lines (`.jsonl`, `.ndjson`)**: `jsonlens-core::jsonl` per-line parser keeping exact physical line numbers and isolating bad lines without hiding valid records; opens in **read-only safe mode** (Format, Minify, and Save As disabled so lines are never silently rewritten as a JSON array); MIME types `application/x-ndjson` and `application/jsonl` added to `.desktop`

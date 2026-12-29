@@ -61,7 +61,8 @@ Built with **Rust**, **GTK4**, **Libadwaita**, and **GtkSourceView 5**.
   - One-click **Copy Result** or **Open Filtered Result in New Tab**
 - **Native Multi-Tab & Adaptive Layout** — `AdwTabView` with an auto-hiding `AdwTabBar`, contextual header bar and status strip (hidden on the empty state), modified-tab dot indicator, and responsive narrow-window breakpoint (`max-width: 640sp`).
 - **Context Menu Actions** — Right-click any tree row to **Copy Key**, **Copy Value**, **Copy Path** (JSONPath), or **Expand / Collapse Subtree**.
-- **Jump Between Views (`Ctrl+G`)** — Right-click any Tree node and choose **Show in Raw** to highlight its exact UTF-8 source span in Raw View, or press `Ctrl+G` in Raw View to reveal the enclosing node in Tree View. Built on a lazy, iterative `SpanIndex` handling UTF-8 BOM, escapes, Unicode, and duplicate keys; automatically disabled while JSON is invalid or stale.
+- **Large-File Mode (`> 1 MiB` or line `> 100 KB`)** — Skips `GtkTextBuffer::set_text()` on open, retains the exact source bytes as `Arc<str>`, shows a loading spinner while parsing off-thread, and opens straight into **Tree View**. Raw View presents a `"File too large to edit"` page with **Copy** and **Save As…** so huge minified files never freeze the window (`Format`, `Minify`, and `Jump` are disabled).
+- **Jump Between Views (`Ctrl+G`)** — Right-click any Tree node and choose **Show in Raw** to highlight its exact UTF-8 source span in Raw View, or press `Ctrl+G` in Raw View to reveal the enclosing node in Tree View. Built on a lazy, iterative `SpanIndex` handling UTF-8 BOM, escapes, Unicode, and duplicate keys; automatically disabled while JSON is invalid, stale, or over `1 MiB`.
 - **JSON Lines (`.jsonl`, `.ndjson`)** — Parses one record per physical line, keeping exact line numbers and isolating bad lines so valid records stay browsable. Opens in **read-only safe mode** (Format, Minify, and Save As disabled) so files are never silently converted into a JSON array.
 - **Developer Ergonomics** — Format / pretty-print (`Ctrl+Shift+F`) and minify (`Ctrl+Shift+M`) while preserving object key order, Save As, Reload from Disk, drag-and-drop, smart clipboard paste (`Ctrl+V`), CLI file arguments, and stdin piping.
 
@@ -134,7 +135,7 @@ meson test -C build --print-errorlogs
 cargo test -p jsonlens-core --release -- --nocapture
 ```
 
-> On a 1.92 MB fixture (200,005 nodes, 125,004 keys), `jsonlens-core` parses in **~38 ms** and evaluates a filter query (`$.items[?@.active == true].id`) in **~4.6 ms** in release mode.
+> On a real **10 MB** single-line minified Amazon JSON fixture (454,210 nodes, 432,580 keys), skipping `GtkTextBuffer::set_text()` dropped the longest UI stall from **`3,432.8 ms` → `19.4 ms` (177× faster)**. A **46.42 MB** file (2.1M nodes, 2.0M keys, 100k root items) parses off-thread in **~509 ms** and opens smoothly into Tree View with exact byte-for-byte **Save As…** retention.
 
 ## Architecture
 

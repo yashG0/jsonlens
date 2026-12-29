@@ -188,6 +188,7 @@ impl JsonlensApplication {
             .release_notes(
                 "<p>Find and navigate data faster in large JSON and JSON Lines files.</p>\
                  <ul>\
+                 <li>Large-file mode (&gt; 1 MiB or &gt; 100 KB line): skips raw editor load, keeps exact Arc&lt;str&gt; source, shows spinner, and opens directly into Tree View</li>\
                  <li>Keys and Values scope toggles and 10,000-match cap indicator in Tree View search</li>\
                  <li>Jump between views with Show in Raw and Show in Tree (Ctrl+G)</li>\
                  <li>Source-span index supporting UTF-8 BOM, escapes, Unicode, and duplicate keys</li>\
