@@ -10,6 +10,7 @@ use jsonlens_core::tree::PathSegment;
 use jsonlens_core::{line_col_to_byte_offset, DocumentStats, JsonError, JsonValue, SpanIndex};
 
 use crate::close_guard::should_mark_clean_after_save;
+use crate::query_history::QueryHistoryStore;
 use crate::raw_view::RawView;
 use crate::tree_view::JsonTreeView;
 
@@ -45,6 +46,9 @@ pub struct DocumentTab {
     tree_view: JsonTreeView,
     query_revealer: gtk::Revealer,
     query_entry: gtk::Entry,
+    query_history_store: QueryHistoryStore,
+    query_history_list: gtk::Box,
+    query_history_popover: gtk::Popover,
     query_status_label: gtk::Label,
     query_tree_view: JsonTreeView,
     current_doc: Rc<RefCell<Option<Arc<JsonValue>>>>,
@@ -143,6 +147,74 @@ impl DocumentTab {
             Some("find-location-symbolic"),
         );
 
+        let query_history_store = QueryHistoryStore::new();
+        let query_history_list = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(2)
+            .build();
+        let history_scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vscrollbar_policy(gtk::PolicyType::Automatic)
+            .max_content_height(260)
+            .propagate_natural_height(true)
+            .width_request(300)
+            .child(&query_history_list)
+            .build();
+
+        let history_switch = gtk::Switch::builder()
+            .active(query_history_store.is_enabled())
+            .valign(gtk::Align::Center)
+            .build();
+        let switch_label = gtk::Label::builder()
+            .label(gettext("Save Query History"))
+            .xalign(0.0)
+            .hexpand(true)
+            .build();
+        let switch_row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(12)
+            .build();
+        switch_row.append(&switch_label);
+        switch_row.append(&history_switch);
+
+        let privacy_note = gtk::Label::builder()
+            .label(gettext(
+                "Only queries are saved; filter values may be sensitive.",
+            ))
+            .wrap(true)
+            .xalign(0.0)
+            .max_width_chars(38)
+            .css_classes(["dim-label", "caption"])
+            .build();
+
+        let clear_history_btn = gtk::Button::builder()
+            .label(gettext("Clear History"))
+            .css_classes(["flat"])
+            .halign(gtk::Align::Start)
+            .build();
+
+        let popover_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(8)
+            .margin_top(8)
+            .margin_bottom(8)
+            .margin_start(8)
+            .margin_end(8)
+            .build();
+        popover_box.append(&history_scroll);
+        popover_box.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        popover_box.append(&switch_row);
+        popover_box.append(&privacy_note);
+        popover_box.append(&clear_history_btn);
+
+        let query_history_popover = gtk::Popover::builder().child(&popover_box).build();
+        let query_history_btn = gtk::MenuButton::builder()
+            .icon_name("document-open-recent-symbolic")
+            .tooltip_text(gettext("Recent Queries"))
+            .popover(&query_history_popover)
+            .css_classes(["flat"])
+            .build();
+
         let query_status_label = gtk::Label::builder()
             .xalign(1.0)
             .css_classes(["dim-label", "caption"])
@@ -174,6 +246,7 @@ impl DocumentTab {
             .css_classes(["query-bar"])
             .build();
         query_bar.append(&query_entry);
+        query_bar.append(&query_history_btn);
         query_bar.append(&query_status_label);
         query_bar.append(&copy_result_btn);
         query_bar.append(&open_result_btn);
@@ -221,6 +294,9 @@ impl DocumentTab {
             tree_view,
             query_revealer,
             query_entry,
+            query_history_store,
+            query_history_list,
+            query_history_popover,
             query_status_label,
             query_tree_view,
             current_doc,
@@ -244,6 +320,8 @@ impl DocumentTab {
             &copy_result_btn,
             &open_result_btn,
             &close_query_btn,
+            &history_switch,
+            &clear_history_btn,
             callbacks.on_open_query_result,
         );
         tab
@@ -254,8 +332,39 @@ impl DocumentTab {
         copy_result_btn: &gtk::Button,
         open_result_btn: &gtk::Button,
         close_query_btn: &gtk::Button,
+        history_switch: &gtk::Switch,
+        clear_history_btn: &gtk::Button,
         on_open_query_result: Rc<dyn Fn(String, String)>,
     ) {
+        // Toggle saving query history.
+        {
+            let store = self.query_history_store.clone();
+            history_switch.connect_state_set(move |_, active| {
+                store.set_enabled(active);
+                glib::Propagation::Proceed
+            });
+        }
+
+        // Clear all stored queries.
+        {
+            let store = self.query_history_store.clone();
+            let list_weak = self.query_history_list.downgrade();
+            let popover_weak = self.query_history_popover.downgrade();
+            let entry_weak = self.query_entry.downgrade();
+            let on_toast = Rc::clone(&self.on_toast);
+            clear_history_btn.connect_clicked(move |_| {
+                store.clear();
+                if let (Some(list), Some(popover), Some(entry)) = (
+                    list_weak.upgrade(),
+                    popover_weak.upgrade(),
+                    entry_weak.upgrade(),
+                ) {
+                    rebuild_query_history_list(&list, &store, &entry, &popover);
+                }
+                on_toast(&gettext("Cleared query history"));
+            });
+        }
+
         // Escape in query entry closes drawer.
         {
             let revealer_weak = self.query_revealer.downgrade();
@@ -374,6 +483,13 @@ impl DocumentTab {
                     tab.tree_view.set_show_in_raw_enabled(false);
                 }
                 (tab.on_state_changed)();
+            }
+        });
+
+        let tab_weak = Rc::downgrade(self_rc);
+        self_rc.query_history_popover.connect_show(move |_| {
+            if let Some(tab) = tab_weak.upgrade() {
+                tab.refresh_history_popover();
             }
         });
 
@@ -528,6 +644,7 @@ impl DocumentTab {
                     tab.last_query_result_json.borrow_mut().replace(pretty);
                     tab.query_tree_view.set_document(Arc::new(res.value));
                     tab.set_query_action_buttons_sensitive(true);
+                    tab.query_history_store.record_success(&expr);
                 }
                 Err(err) => {
                     tab.query_entry.add_css_class("error");
@@ -539,6 +656,15 @@ impl DocumentTab {
                 }
             }
         });
+    }
+
+    fn refresh_history_popover(&self) {
+        rebuild_query_history_list(
+            &self.query_history_list,
+            &self.query_history_store,
+            &self.query_entry,
+            &self.query_history_popover,
+        );
     }
 
     pub fn widget(&self) -> &gtk::Box {
@@ -865,4 +991,58 @@ impl DocumentTab {
 
 fn serde_json_pretty(value: &JsonValue) -> String {
     jsonlens_core::tree::raw_value_json(value)
+}
+
+fn rebuild_query_history_list(
+    list: &gtk::Box,
+    store: &QueryHistoryStore,
+    entry: &gtk::Entry,
+    popover: &gtk::Popover,
+) {
+    while let Some(child) = list.first_child() {
+        list.remove(&child);
+    }
+
+    let entries = store.entries();
+    if entries.is_empty() {
+        let empty = gtk::Label::builder()
+            .label(gettext("No recent queries yet"))
+            .xalign(0.0)
+            .margin_top(6)
+            .margin_bottom(6)
+            .margin_start(6)
+            .margin_end(6)
+            .css_classes(["dim-label", "caption"])
+            .build();
+        list.append(&empty);
+        return;
+    }
+
+    for expr in entries {
+        let label = gtk::Label::builder()
+            .label(&expr)
+            .xalign(0.0)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .css_classes(["monospace"])
+            .build();
+        let btn = gtk::Button::builder()
+            .child(&label)
+            .tooltip_text(&expr)
+            .css_classes(["flat"])
+            .build();
+        let entry_weak = entry.downgrade();
+        let popover_weak = popover.downgrade();
+        btn.connect_clicked(move |_| {
+            if let Some(e) = entry_weak.upgrade() {
+                e.set_text(&expr);
+                e.grab_focus();
+                e.set_position(-1);
+                e.emit_activate();
+            }
+            if let Some(p) = popover_weak.upgrade() {
+                p.popdown();
+            }
+        });
+        list.append(&btn);
+    }
 }
