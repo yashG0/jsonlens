@@ -269,7 +269,7 @@ impl JsonTreeView {
             .model(&selection)
             .factory(&factory)
             .single_click_activate(false)
-            .vexpand(true)
+            .vexpand(show_breadcrumb)
             .hexpand(true)
             .css_classes(["json-tree-list"])
             .build();
@@ -477,14 +477,19 @@ impl JsonTreeView {
 
         let scrolled_window = gtk::ScrolledWindow::builder()
             .hexpand(true)
-            .vexpand(true)
+            .vexpand(show_breadcrumb)
             .child(&list_view)
             .build();
+        if !show_breadcrumb {
+            scrolled_window.set_min_content_height(96);
+            scrolled_window.set_max_content_height(190);
+            scrolled_window.set_propagate_natural_height(true);
+        }
 
         let tree_container = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .hexpand(true)
-            .vexpand(true)
+            .vexpand(show_breadcrumb)
             .build();
 
         let breadcrumb_box = if show_breadcrumb {
@@ -541,7 +546,7 @@ impl JsonTreeView {
         let stack = gtk::Stack::builder()
             .transition_type(gtk::StackTransitionType::Crossfade)
             .hexpand(true)
-            .vexpand(true)
+            .vexpand(show_breadcrumb)
             .build();
         stack.add_named(&tree_container, Some("tree"));
         stack.add_named(&invalid_page, Some("invalid"));

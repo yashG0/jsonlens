@@ -167,10 +167,11 @@ impl DocumentTab {
         query_bar.append(&close_query_btn);
 
         let query_tree_view = JsonTreeView::new_compact(Rc::clone(&on_toast));
-        query_tree_view.widget().set_height_request(190);
+        query_tree_view.widget().set_vexpand(false);
 
         let drawer_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
+            .vexpand(false)
             .css_classes(["query-drawer"])
             .build();
         drawer_box.append(&query_bar);
@@ -179,6 +180,7 @@ impl DocumentTab {
         let query_revealer = gtk::Revealer::builder()
             .transition_type(gtk::RevealerTransitionType::SlideUp)
             .reveal_child(false)
+            .vexpand(false)
             .child(&drawer_box)
             .build();
 
