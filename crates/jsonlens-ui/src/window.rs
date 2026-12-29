@@ -18,6 +18,7 @@ struct ActionFlags {
     has_content: bool,
     has_file: bool,
     is_jsonl: bool,
+    is_large: bool,
     can_jump: bool,
     search_active: bool,
     query_active: bool,
@@ -550,6 +551,7 @@ impl JsonlensWindow {
 
         let is_viewing = tab.is_viewing();
         let is_jsonl = tab.is_jsonl();
+        let is_large = tab.is_large_source();
         let is_narrow = imp.is_narrow.get();
 
         // Contextual chrome: keep the empty state calm and uncluttered.
@@ -557,7 +559,7 @@ impl JsonlensWindow {
         imp.query_button.set_visible(is_viewing);
         imp.search_button.set_visible(is_viewing);
         imp.format_minify_box
-            .set_visible(is_viewing && !is_jsonl && !is_narrow);
+            .set_visible(is_viewing && !is_jsonl && !is_large && !is_narrow);
         imp.status_bar.set_visible(is_viewing);
 
         // Hide the tab bar on a single empty tab; slide it in for 2+ tabs or an active document.
@@ -580,6 +582,7 @@ impl JsonlensWindow {
             has_content: tab.has_raw_content(),
             has_file,
             is_jsonl,
+            is_large,
             can_jump: tab.is_jump_available(),
             search_active: tab.is_search_active(),
             query_active: tab.is_query_active(),
@@ -668,13 +671,19 @@ impl JsonlensWindow {
         {
             action.set_enabled(flags.can_jump);
         }
-        for name in ["format", "minify", "save-as"] {
+        for name in ["format", "minify"] {
             if let Some(action) = self
                 .lookup_action(name)
                 .and_then(|a| a.downcast::<gio::SimpleAction>().ok())
             {
-                action.set_enabled(flags.has_content && !flags.is_jsonl);
+                action.set_enabled(flags.has_content && !flags.is_jsonl && !flags.is_large);
             }
+        }
+        if let Some(action) = self
+            .lookup_action("save-as")
+            .and_then(|a| a.downcast::<gio::SimpleAction>().ok())
+        {
+            action.set_enabled(flags.has_content && !flags.is_jsonl);
         }
         if let Some(action) = self
             .lookup_action("copy-document")
@@ -727,7 +736,7 @@ impl JsonlensWindow {
         let Some(tab) = self.active_tab() else {
             return;
         };
-        let text = tab.raw_text();
+        let text = tab.raw_text_arc();
         if text.is_empty() {
             return;
         }
@@ -799,7 +808,11 @@ impl JsonlensWindow {
                         };
                         match decoded {
                             Ok(Ok(content)) => {
-                                tab.load_text(&content, Some(&file_name), Some(path));
+                                tab.load_arc_text(
+                                    std::sync::Arc::from(content),
+                                    Some(&file_name),
+                                    Some(path),
+                                );
                                 window.show_toast(&gettext("Reloaded from disk"));
                             }
                             Ok(Err(err)) => {
@@ -954,8 +967,8 @@ impl JsonlensWindow {
 
     async fn write_tab_to_file_async(&self, tab: &Rc<DocumentTab>, file: &gio::File) -> bool {
         let saved_revision = tab.edit_revision();
-        let content = tab.raw_text();
-        let bytes = glib::Bytes::from_owned(content.into_bytes());
+        let source = tab.raw_text_arc();
+        let bytes = glib::Bytes::from_owned(source.as_bytes().to_vec());
         let file_name = file.basename().map(|p| p.to_string_lossy().into_owned());
         let file_path = file.path().map(|p| p.to_string_lossy().into_owned());
 
@@ -1093,7 +1106,11 @@ impl JsonlensWindow {
                         match decoded {
                             Ok(Ok(content)) => {
                                 let tab = window.target_tab_for_open();
-                                tab.load_text(&content, Some(&file_name), file_path);
+                                tab.load_arc_text(
+                                    std::sync::Arc::from(content),
+                                    Some(&file_name),
+                                    file_path,
+                                );
                             }
                             Ok(Err(err)) => {
                                 window.show_toast(&format!(
@@ -1125,6 +1142,12 @@ impl JsonlensWindow {
         if tab.is_jsonl() {
             self.show_toast(&gettext(
                 "Format and Minify are disabled for JSON Lines files",
+            ));
+            return;
+        }
+        if tab.is_large_source() {
+            self.show_toast(&gettext(
+                "Format and Minify are disabled for files over 1 MiB",
             ));
             return;
         }

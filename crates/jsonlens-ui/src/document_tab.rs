@@ -11,8 +11,19 @@ use jsonlens_core::{line_col_to_byte_offset, DocumentStats, JsonError, JsonValue
 
 use crate::close_guard::should_mark_clean_after_save;
 use crate::query_history::QueryHistoryStore;
-use crate::raw_view::RawView;
+use crate::raw_view::{is_large_source, RawView};
 use crate::tree_view::JsonTreeView;
+
+/// Chooses the authoritative document text: the retained `Arc<str>` source for
+/// large/read-only files whose editor buffer was intentionally left empty, or
+/// the live editor buffer otherwise.
+#[cfg(test)]
+pub fn resolve_document_source<'a>(
+    source_text: Option<&'a Arc<str>>,
+    editor_text: &'a str,
+) -> &'a str {
+    source_text.map(|s| s.as_ref()).unwrap_or(editor_text)
+}
 
 const QUERY_DEBOUNCE: Duration = Duration::from_millis(150);
 
@@ -41,6 +52,7 @@ pub struct TabCallbacks {
 pub struct DocumentTab {
     container: gtk::Box,
     content_stack: gtk::Stack,
+    loading_label: gtk::Label,
     view_stack: adw::ViewStack,
     raw_view: RawView,
     tree_view: JsonTreeView,
@@ -60,6 +72,8 @@ pub struct DocumentTab {
     pending_query_timeout: Rc<RefCell<Option<glib::SourceId>>>,
     title: RefCell<String>,
     file_path: RefCell<Option<String>>,
+    source_text: RefCell<Option<Arc<str>>>,
+    is_large_source: Cell<bool>,
     is_jsonl: Cell<bool>,
     is_modified: Cell<bool>,
     edit_revision: Cell<u64>,
@@ -125,12 +139,32 @@ impl DocumentTab {
             .child(&btn_box)
             .build();
 
+        let loading_spinner = adw::Spinner::builder()
+            .width_request(36)
+            .height_request(36)
+            .build();
+        let loading_label = gtk::Label::builder()
+            .label(gettext("Loading JSON…"))
+            .css_classes(["title-4", "dim-label"])
+            .build();
+        let loading_page = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(12)
+            .halign(gtk::Align::Center)
+            .valign(gtk::Align::Center)
+            .hexpand(true)
+            .vexpand(true)
+            .build();
+        loading_page.append(&loading_spinner);
+        loading_page.append(&loading_label);
+
         let content_stack = gtk::Stack::builder()
             .transition_type(gtk::StackTransitionType::Crossfade)
             .hexpand(true)
             .vexpand(true)
             .build();
         content_stack.add_named(&status_page, Some("empty"));
+        content_stack.add_named(&loading_page, Some("loading"));
         content_stack.add_named(&view_stack, Some("viewer"));
         content_stack.set_visible_child_name("empty");
 
@@ -289,6 +323,7 @@ impl DocumentTab {
         let tab = Self {
             container,
             content_stack,
+            loading_label,
             view_stack,
             raw_view,
             tree_view,
@@ -308,6 +343,8 @@ impl DocumentTab {
             pending_query_timeout,
             title: RefCell::new(gettext("Untitled")),
             file_path: RefCell::new(None),
+            source_text: RefCell::new(None),
+            is_large_source: Cell::new(false),
             is_jsonl: Cell::new(false),
             is_modified: Cell::new(false),
             edit_revision: Cell::new(0),
@@ -699,6 +736,10 @@ impl DocumentTab {
         self.is_jsonl.get()
     }
 
+    pub fn is_large_source(&self) -> bool {
+        self.is_large_source.get()
+    }
+
     pub fn is_modified(&self) -> bool {
         self.is_modified.get()
     }
@@ -707,7 +748,19 @@ impl DocumentTab {
         self.edit_revision.get()
     }
 
+    /// Returns the authoritative document text as `Arc<str>` (never the empty editor
+    /// buffer when a large file is backed by retained `source_text`).
+    pub fn raw_text_arc(&self) -> Arc<str> {
+        if let Some(src) = self.source_text.borrow().as_ref() {
+            return Arc::clone(src);
+        }
+        Arc::from(self.raw_view.text())
+    }
+
     pub fn raw_text(&self) -> String {
+        if let Some(src) = self.source_text.borrow().as_ref() {
+            return src.to_string();
+        }
         self.raw_view.text()
     }
 
@@ -743,6 +796,9 @@ impl DocumentTab {
     }
 
     pub fn has_raw_content(&self) -> bool {
+        if let Some(src) = self.source_text.borrow().as_ref() {
+            return !src.is_empty();
+        }
         !self.raw_view.is_empty()
     }
 
@@ -759,6 +815,13 @@ impl DocumentTab {
     }
 
     pub fn set_search_active(&self, active: bool) {
+        if self.is_large_source.get()
+            && self.view_stack.visible_child_name().as_deref() != Some("tree")
+        {
+            self.view_stack.set_visible_child_name("tree");
+            self.tree_view.set_search_active(active);
+            return;
+        }
         if self.view_stack.visible_child_name().as_deref() == Some("tree") {
             self.tree_view.set_search_active(active);
         } else {
@@ -784,16 +847,27 @@ impl DocumentTab {
     }
 
     pub fn load_text(self: &Rc<Self>, text: &str, title: Option<&str>, file_path: Option<String>) {
+        self.load_arc_text(Arc::from(text), title, file_path);
+    }
+
+    /// Loads an `Arc<str>` document without copying. Files over 1 MiB or containing a line
+    /// longer than 100,000 bytes skip `GtkTextBuffer::set_text()` completely, parse off-thread,
+    /// show a spinner, and open straight into Tree View with a read-only Raw fallback page.
+    pub fn load_arc_text(
+        self: &Rc<Self>,
+        text: Arc<str>,
+        title: Option<&str>,
+        file_path: Option<String>,
+    ) {
         let jsonl = file_path
             .as_deref()
             .is_some_and(jsonlens_core::is_jsonl_path)
             || title.is_some_and(jsonlens_core::is_jsonl_path);
+        let large = is_large_source(&text);
 
         self.is_jsonl.set(jsonl);
+        self.is_large_source.set(large);
         self.raw_view.set_jsonl_mode(jsonl);
-        self.suppress_modified.set(true);
-        let highlighted = self.raw_view.set_text(text);
-        self.suppress_modified.set(false);
         self.edit_revision
             .set(self.edit_revision.get().wrapping_add(1));
         self.is_modified.set(false);
@@ -806,16 +880,93 @@ impl DocumentTab {
             .unwrap_or_else(|| gettext("Untitled"));
         self.title.replace(display_title);
         self.file_path.replace(file_path);
-        self.content_stack.set_visible_child_name("viewer");
+
+        if large && !jsonl {
+            let byte_len = text.len();
+            self.source_text.replace(Some(Arc::clone(&text)));
+            self.suppress_modified.set(true);
+            self.raw_view.show_too_large_page(byte_len);
+            self.suppress_modified.set(false);
+            self.tree_view.set_show_in_raw_enabled(false);
+            self.loading_label.set_label(&format!(
+                "{} ({})",
+                gettext("Loading JSON…"),
+                jsonlens_core::format_bytes(byte_len)
+            ));
+            self.content_stack.set_visible_child_name("loading");
+            (self.on_state_changed)();
+
+            let rev = self.edit_revision.get();
+            let tab_weak = Rc::downgrade(self);
+            let worker_text = Arc::clone(&text);
+            glib::spawn_future_local(async move {
+                let parsed =
+                    gio::spawn_blocking(move || jsonlens_core::parse_json_with_stats(&worker_text))
+                        .await;
+                let Some(tab) = tab_weak.upgrade() else {
+                    return;
+                };
+                if tab.edit_revision.get() != rev {
+                    return;
+                }
+                let Ok(outcome) = parsed else {
+                    return;
+                };
+                match outcome {
+                    Ok((value, stats)) => {
+                        let doc = Arc::new(value);
+                        tab.current_doc.borrow_mut().replace(Arc::clone(&doc));
+                        tab.last_parsed_revision.set(Some(rev));
+                        tab.doc_state.replace(DocState::Valid(stats));
+                        tab.tree_view.set_document(doc);
+                        tab.tree_view.set_show_in_raw_enabled(false);
+                        tab.content_stack.set_visible_child_name("viewer");
+                        tab.view_stack.set_visible_child_name("tree");
+                        tab.schedule_query();
+                    }
+                    Err(err) => {
+                        tab.current_doc.borrow_mut().take();
+                        tab.last_parsed_revision.set(None);
+                        tab.doc_state.replace(DocState::Invalid(err.clone()));
+                        tab.tree_view.set_invalid(&err);
+                        tab.content_stack.set_visible_child_name("viewer");
+                        tab.view_stack.set_visible_child_name("tree");
+                        tab.clear_query_result(&gettext("Fix JSON errors to run queries"));
+                    }
+                }
+                (tab.on_state_changed)();
+            });
+            return;
+        }
 
         if jsonl {
             self.raw_view.clear_error_banner();
             self.tree_view.set_show_in_raw_enabled(false);
-            let owned = text.to_owned();
+            if large {
+                self.source_text.replace(Some(Arc::clone(&text)));
+                self.suppress_modified.set(true);
+                self.raw_view.show_too_large_page(text.len());
+                self.suppress_modified.set(false);
+                self.loading_label.set_label(&format!(
+                    "{} ({})",
+                    gettext("Loading JSON Lines…"),
+                    jsonlens_core::format_bytes(text.len())
+                ));
+                self.content_stack.set_visible_child_name("loading");
+            } else {
+                self.source_text.borrow_mut().take();
+                self.raw_view.show_editor_page();
+                self.suppress_modified.set(true);
+                let _ = self.raw_view.set_text(&text);
+                self.suppress_modified.set(false);
+                self.content_stack.set_visible_child_name("viewer");
+            }
             let rev = self.edit_revision.get();
             let tab_weak = Rc::downgrade(self);
+            let worker_text = Arc::clone(&text);
             glib::spawn_future_local(async move {
-                let parsed = gio::spawn_blocking(move || jsonlens_core::parse_jsonl(&owned)).await;
+                let parsed =
+                    gio::spawn_blocking(move || jsonlens_core::parse_jsonl(&worker_text)).await;
                 let Some(tab) = tab_weak.upgrade() else {
                     return;
                 };
@@ -830,7 +981,9 @@ impl DocumentTab {
                 tab.current_doc.borrow_mut().replace(search_doc);
                 tab.tree_view.set_jsonl_records(&doc);
                 if let Some(first_err) = doc.first_error.clone() {
-                    tab.raw_view.show_error(first_err);
+                    if !large {
+                        tab.raw_view.show_error(first_err);
+                    }
                 } else {
                     tab.raw_view.clear_error_banner();
                 }
@@ -839,13 +992,25 @@ impl DocumentTab {
                     error_count: doc.error_count,
                     stats,
                 });
+                tab.content_stack.set_visible_child_name("viewer");
+                if large {
+                    tab.view_stack.set_visible_child_name("tree");
+                }
                 tab.schedule_query();
                 (tab.on_state_changed)();
             });
             (self.on_toast)(&gettext("Opened JSON Lines in read-only safe mode"));
-        } else {
-            self.raw_view.parse_now();
+            (self.on_state_changed)();
+            return;
         }
+
+        self.source_text.borrow_mut().take();
+        self.raw_view.show_editor_page();
+        self.suppress_modified.set(true);
+        let highlighted = self.raw_view.set_text(&text);
+        self.suppress_modified.set(false);
+        self.content_stack.set_visible_child_name("viewer");
+        self.raw_view.parse_now();
 
         if !highlighted {
             (self.on_toast)(&gettext(
@@ -857,6 +1022,7 @@ impl DocumentTab {
 
     pub fn is_jump_available(&self) -> bool {
         !self.is_jsonl.get()
+            && !self.is_large_source.get()
             && self.is_viewing()
             && matches!(self.doc_state.borrow().clone(), DocState::Valid(_))
             && self.last_parsed_revision.get() == Some(self.edit_revision.get())
@@ -1044,5 +1210,23 @@ fn rebuild_query_history_list(
             }
         });
         list.append(&btn);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn large_source_text_takes_precedence_over_empty_editor_buffer() {
+        let original: Arc<str> = Arc::from("[{\"id\":1,\"emoji\":\"🚀\"}]");
+        assert_eq!(
+            resolve_document_source(Some(&original), "").as_bytes(),
+            original.as_bytes()
+        );
+        assert_eq!(
+            resolve_document_source(None, "{\"ok\":true}"),
+            "{\"ok\":true}"
+        );
     }
 }
