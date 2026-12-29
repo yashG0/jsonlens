@@ -553,7 +553,7 @@ impl JsonlensWindow {
         let is_narrow = imp.is_narrow.get();
 
         // Contextual chrome: keep the empty state calm and uncluttered.
-        imp.paste_button.set_visible(is_viewing);
+        imp.paste_button.set_visible(is_viewing && !is_narrow);
         imp.query_button.set_visible(is_viewing);
         imp.search_button.set_visible(is_viewing);
         imp.format_minify_box
@@ -625,16 +625,23 @@ impl JsonlensWindow {
                 stats,
             } => {
                 if *error_count == 0 {
+                    let record_word = if *valid_count == 1 {
+                        "record"
+                    } else {
+                        "records"
+                    };
                     imp.status_label
                         .set_text(&gettext("JSON Lines (read-only)"));
                     imp.status_label.add_css_class("status-valid");
                     imp.stats_label.set_text(&format!(
-                        "{} · {} records · {}",
+                        "{} · {} {} · {}",
                         format_bytes(stats.byte_len),
                         valid_count,
+                        record_word,
                         format_duration(stats.parse_duration),
                     ));
                 } else {
+                    let error_word = if *error_count == 1 { "error" } else { "errors" };
                     imp.status_label.set_text(&format!(
                         "{} · {} invalid",
                         gettext("JSON Lines (read-only)"),
@@ -642,10 +649,11 @@ impl JsonlensWindow {
                     ));
                     imp.status_label.add_css_class("status-invalid");
                     imp.stats_label.set_text(&format!(
-                        "{} · {} valid · {} errors · {}",
+                        "{} · {} valid · {} {} · {}",
                         format_bytes(stats.byte_len),
                         valid_count,
                         error_count,
+                        error_word,
                         format_duration(stats.parse_duration),
                     ));
                 }
