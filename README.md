@@ -15,6 +15,7 @@ Built with **Rust**, **GTK4**, **Libadwaita**, and **GtkSourceView 5**.
 [![GTK4 / Libadwaita](https://img.shields.io/badge/GNOME-GTK4%20%7C%20Libadwaita-4a86cf.svg?logo=gnome&logoColor=white)](https://libadwaita.org/)
 
 <p>
+  <a href="#screenshots">Screenshots</a> ·
   <a href="#features">Features</a> ·
   <a href="#cli--piping">CLI &amp; Piping</a> ·
   <a href="#keyboard-shortcuts">Shortcuts</a> ·
@@ -30,6 +31,22 @@ Built with **Rust**, **GTK4**, **Libadwaita**, and **GtkSourceView 5**.
 ## Overview
 
 **JsonLens** (`me.yashgaurkar.JsonLens`) is a lightweight desktop app designed for the GNOME Human Interface Guidelines. It keeps UI chrome quiet until you load a document, parses multi-megabyte JSON off the main thread, and lets you switch effortlessly between a lazy collapsible **Tree View** and a syntax-highlighted **Raw View**.
+
+## Screenshots
+
+| Empty State | Tree View |
+| :---: | :---: |
+| ![Empty state](data/screenshots/empty.png) | ![Tree View](data/screenshots/tree.png) |
+
+| Raw View | Lazy Tree Search |
+| :---: | :---: |
+| ![Raw View](data/screenshots/raw.png) | ![Tree View Search](data/screenshots/tree-search.png) |
+
+<div align="center">
+  <img src="data/screenshots/query.png" width="80%" alt="JSONPath Query Drawer" />
+  <br />
+  <sub>Live JSONPath Query Drawer filtering with instant match count and tree preview</sub>
+</div>
 
 ## Features
 
