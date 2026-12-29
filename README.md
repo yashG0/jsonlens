@@ -42,10 +42,14 @@ Built with **Rust**, **GTK4**, **Libadwaita**, and **GtkSourceView 5**.
 | :---: | :---: |
 | ![Raw View](data/screenshots/raw.png) | ![Tree View Search](data/screenshots/tree-search.png) |
 
+| JSON Lines (Read-Only) | Large-File Mode (46 MB) |
+| :---: | :---: |
+| ![JSON Lines read-only mode](data/screenshots/jsonl.png) | ![Large-file read-only fallback](data/screenshots/large-file.png) |
+
 <div align="center">
   <img src="data/screenshots/query.png" width="80%" alt="JSONPath Query Drawer" />
   <br />
-  <sub>Live JSONPath Query Drawer filtering with instant match count and tree preview</sub>
+  <sub>Live JSONPath Query Drawer with query history popover and filtered tree results</sub>
 </div>
 
 ## Features
@@ -53,7 +57,7 @@ Built with **Rust**, **GTK4**, **Libadwaita**, and **GtkSourceView 5**.
 - **Lazy Tree Inspector** — Explores large and deeply nested documents using `GtkTreeListModel` + `GtkListView`, materializing child rows only on expand. Includes an interactive **Breadcrumb Strip** (`$` › `user` › `repos` › `[0]`) and theme-aware semantic colors.
 - **Syntax-Highlighted Raw Editor** — Powered by GtkSourceView 5 with line numbers, auto-indent, a subtle right-margin guide at column 100, and automatic `Adwaita` / `Adwaita-dark` scheme syncing.
 - **Off-Thread Validation & Error Jumping** — Debounced parsing runs on `gio::spawn_blocking` with no UI freezes. Invalid JSON displays an `AdwBanner` with exact `line:column` coordinates and a one-click **Jump to error** button.
-- **Search & Live JSONPath Filtering** — Context-aware search (`Ctrl+F`) works in both **Raw View** (GtkSourceView regex/case-sensitive) and **Tree View** (cancellable off-thread search over keys and scalar values, lazily expanding only the matched node's ancestors), plus a collapsible bottom **JSONPath Query Drawer** (`Ctrl+L`) supporting:
+- **Search & Live JSONPath Filtering** — Context-aware search (`Ctrl+F`) works in both **Raw View** (GtkSourceView regex/case-sensitive) and **Tree View** (cancellable off-thread search with **Keys / Values** toggles, regex/case-sensitive, and a documented **10,000-match cap** that lazily expands only matched ancestors), plus a collapsible bottom **JSONPath Query Drawer** (`Ctrl+L`) with **Query History** (last 20 successful queries in GSettings, opt-out switch, Clear action, privacy note — document contents and results are never stored) supporting:
   - Dot and bracket notation (`$.store.books`, `$["special-key"]`)
   - Array indices, negative indices, and slices (`$[0]`, `$[-1]`, `$[0:3]`, `$[::2]`)
   - Wildcards (`$.items[*].name`) and recursive descent (`$..id`)
@@ -61,6 +65,9 @@ Built with **Rust**, **GTK4**, **Libadwaita**, and **GtkSourceView 5**.
   - One-click **Copy Result** or **Open Filtered Result in New Tab**
 - **Native Multi-Tab & Adaptive Layout** — `AdwTabView` with an auto-hiding `AdwTabBar`, contextual header bar and status strip (hidden on the empty state), modified-tab dot indicator, and responsive narrow-window breakpoint (`max-width: 640sp`).
 - **Context Menu Actions** — Right-click any tree row to **Copy Key**, **Copy Value**, **Copy Path** (JSONPath), or **Expand / Collapse Subtree**.
+- **Large-File Mode (`> 1 MiB` or line `> 100 KB`)** — Skips `GtkTextBuffer::set_text()` on open, retains the exact source bytes as `Arc<str>`, shows a loading spinner while parsing off-thread, and opens straight into **Tree View**. Raw View presents a `"File too large to edit"` page with **Copy** and **Save As…** so huge minified files never freeze the window (`Format`, `Minify`, and `Jump` are disabled).
+- **Jump Between Views (`Ctrl+G`)** — Right-click any Tree node and choose **Show in Raw** to highlight its exact UTF-8 source span in Raw View, or press `Ctrl+G` in Raw View to reveal the enclosing node in Tree View. Built on a lazy, iterative `SpanIndex` handling UTF-8 BOM, escapes, Unicode, and duplicate keys; automatically disabled while JSON is invalid, stale, or over `1 MiB`.
+- **JSON Lines (`.jsonl`, `.ndjson`)** — Parses one record per physical line, keeping exact line numbers and isolating bad lines so valid records stay browsable. Opens in **read-only safe mode** (Format, Minify, and Save As disabled) so files are never silently converted into a JSON array.
 - **Developer Ergonomics** — Format / pretty-print (`Ctrl+Shift+F`) and minify (`Ctrl+Shift+M`) while preserving object key order, Save As, Reload from Disk, drag-and-drop, smart clipboard paste (`Ctrl+V`), CLI file arguments, and stdin piping.
 
 ## CLI & Piping
@@ -86,6 +93,7 @@ cat payload.json | jsonlens -
 | <kbd>Ctrl</kbd>+<kbd>W</kbd> | Close current tab |
 | <kbd>Ctrl</kbd>+<kbd>V</kbd> | Paste JSON from clipboard (when not typing) |
 | <kbd>Ctrl</kbd>+<kbd>1</kbd> / <kbd>Ctrl</kbd>+<kbd>2</kbd> | Switch to Tree / Raw view |
+| <kbd>Ctrl</kbd>+<kbd>G</kbd> | Jump between Tree and Raw view |
 | <kbd>Ctrl</kbd>+<kbd>F</kbd> | Toggle search bar (Tree or Raw View) |
 | <kbd>Ctrl</kbd>+<kbd>L</kbd> | Toggle JSONPath query drawer |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> | Format / pretty-print JSON |
@@ -112,7 +120,7 @@ meson install -C build
 jsonlens
 ```
 
-> Desktop integration registers MIME types `application/json`, `application/ld+json`, and `text/json` so **JsonLens** appears in your launcher and Nautilus **Open With…** menu.
+> Desktop integration registers MIME types `application/json`, `application/ld+json`, `text/json`, `application/x-ndjson`, and `application/jsonl` so **JsonLens** appears in your launcher and Nautilus **Open With…** menu.
 
 ### Flatpak
 
@@ -131,7 +139,7 @@ meson test -C build --print-errorlogs
 cargo test -p jsonlens-core --release -- --nocapture
 ```
 
-> On a 1.92 MB fixture (200,005 nodes, 125,004 keys), `jsonlens-core` parses in **~38 ms** and evaluates a filter query (`$.items[?@.active == true].id`) in **~4.6 ms** in release mode.
+> On a real **10 MB** single-line minified Amazon JSON fixture (454,210 nodes, 432,580 keys), skipping `GtkTextBuffer::set_text()` dropped the longest UI stall from **`3,432.8 ms` → `19.4 ms` (177× faster)**. A **46.42 MB** file (2.1M nodes, 2.0M keys, 100k root items) parses off-thread in **~509 ms** and opens smoothly into Tree View with exact byte-for-byte **Save As…** retention.
 
 ## Architecture
 
@@ -139,7 +147,7 @@ Pure Rust JSON logic is isolated from GTK so it stays fast, portable, and indepe
 
 ```text
 jsonlens/
-├── Cargo.toml                         # Workspace manifest (v1.2.0)
+├── Cargo.toml                         # Workspace manifest (v1.3.0)
 ├── meson.build                        # GNOME / Flatpak Meson entry point
 ├── build-aux/
 │   └── me.yashgaurkar.JsonLens.json   # Flatpak manifest (GNOME Runtime 51)
@@ -156,13 +164,16 @@ jsonlens/
     │   │   ├── format.rs              # Pretty-print & minify
     │   │   ├── tree.rs                # Lazy path resolution, previews & JSONPath builder
     │   │   ├── query.rs               # Zero-dependency JSONPath query engine
-    │   │   └── search.rs              # Cancellable lazy Tree View search engine
+    │   │   ├── search.rs              # Cancellable lazy Tree View search engine
+    │   │   ├── spans.rs               # Iterative flat-arena UTF-8 source span index
+    │   │   └── jsonl.rs               # Per-line JSON Lines (.jsonl/.ndjson) parser
     │   └── tests/performance.rs       # Large & deeply nested fixture benchmarks
     └── jsonlens-ui/                   # GTK4 + Libadwaita + GtkSourceView 5 app
         └── src/
             ├── main.rs                # CLI args, stdin detection & GResource init
             ├── app.rs                 # Actions, shortcuts, CSS & About dialog
             ├── close_guard.rs         # Pure multi-tab unsaved-changes decision logic
+            ├── query_history.rs       # GSettings-backed JSONPath history store (last 20)
             ├── window.rs / window.ui  # Contextual HeaderBar, TabBar, breakpoint & status strip
             ├── document_tab.rs        # Per-tab Empty / Tree / Raw stack & JSONPath drawer
             ├── tree_view.rs           # JsonNodeObject, lazy ListView, breadcrumbs & context menu

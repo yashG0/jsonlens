@@ -6,13 +6,28 @@ use std::time::Duration;
 use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::{gdk, gio, glib};
-use jsonlens_core::{DocumentStats, JsonError, JsonValue};
+use jsonlens_core::tree::PathSegment;
+use jsonlens_core::{line_col_to_byte_offset, DocumentStats, JsonError, JsonValue, SpanIndex};
 
 use crate::close_guard::should_mark_clean_after_save;
-use crate::raw_view::RawView;
+use crate::query_history::QueryHistoryStore;
+use crate::raw_view::{is_large_source, RawView};
 use crate::tree_view::JsonTreeView;
 
+/// Chooses the authoritative document text: the retained `Arc<str>` source for
+/// large/read-only files whose editor buffer was intentionally left empty, or
+/// the live editor buffer otherwise.
+#[cfg(test)]
+pub fn resolve_document_source<'a>(
+    source_text: Option<&'a Arc<str>>,
+    editor_text: &'a str,
+) -> &'a str {
+    source_text.map(|s| s.as_ref()).unwrap_or(editor_text)
+}
+
 const QUERY_DEBOUNCE: Duration = Duration::from_millis(150);
+
+type SpanCache = Rc<RefCell<Option<(u64, Arc<String>, Arc<SpanIndex>)>>>;
 
 /// State reported to the parent window whenever a tab's parsed status or metrics change.
 #[derive(Debug, Clone)]
@@ -20,6 +35,11 @@ pub enum DocState {
     Empty,
     Valid(DocumentStats),
     Invalid(JsonError),
+    JsonLines {
+        valid_count: usize,
+        error_count: usize,
+        stats: DocumentStats,
+    },
 }
 
 pub struct TabCallbacks {
@@ -32,20 +52,29 @@ pub struct TabCallbacks {
 pub struct DocumentTab {
     container: gtk::Box,
     content_stack: gtk::Stack,
+    loading_label: gtk::Label,
     view_stack: adw::ViewStack,
     raw_view: RawView,
     tree_view: JsonTreeView,
     query_revealer: gtk::Revealer,
     query_entry: gtk::Entry,
+    query_history_store: QueryHistoryStore,
+    query_history_list: gtk::Box,
+    query_history_popover: gtk::Popover,
     query_status_label: gtk::Label,
     query_tree_view: JsonTreeView,
     current_doc: Rc<RefCell<Option<Arc<JsonValue>>>>,
+    last_parsed_revision: Cell<Option<u64>>,
+    cached_spans: SpanCache,
     last_query_result_json: Rc<RefCell<Option<String>>>,
     doc_state: Rc<RefCell<DocState>>,
     query_gen: Rc<Cell<u64>>,
     pending_query_timeout: Rc<RefCell<Option<glib::SourceId>>>,
     title: RefCell<String>,
     file_path: RefCell<Option<String>>,
+    source_text: RefCell<Option<Arc<str>>>,
+    is_large_source: Cell<bool>,
+    is_jsonl: Cell<bool>,
     is_modified: Cell<bool>,
     edit_revision: Cell<u64>,
     suppress_modified: Cell<bool>,
@@ -110,12 +139,32 @@ impl DocumentTab {
             .child(&btn_box)
             .build();
 
+        let loading_spinner = adw::Spinner::builder()
+            .width_request(36)
+            .height_request(36)
+            .build();
+        let loading_label = gtk::Label::builder()
+            .label(gettext("Loading JSON…"))
+            .css_classes(["title-4", "dim-label"])
+            .build();
+        let loading_page = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(12)
+            .halign(gtk::Align::Center)
+            .valign(gtk::Align::Center)
+            .hexpand(true)
+            .vexpand(true)
+            .build();
+        loading_page.append(&loading_spinner);
+        loading_page.append(&loading_label);
+
         let content_stack = gtk::Stack::builder()
             .transition_type(gtk::StackTransitionType::Crossfade)
             .hexpand(true)
             .vexpand(true)
             .build();
         content_stack.add_named(&status_page, Some("empty"));
+        content_stack.add_named(&loading_page, Some("loading"));
         content_stack.add_named(&view_stack, Some("viewer"));
         content_stack.set_visible_child_name("empty");
 
@@ -131,6 +180,74 @@ impl DocumentTab {
             gtk::EntryIconPosition::Primary,
             Some("find-location-symbolic"),
         );
+
+        let query_history_store = QueryHistoryStore::new();
+        let query_history_list = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(2)
+            .build();
+        let history_scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vscrollbar_policy(gtk::PolicyType::Automatic)
+            .max_content_height(260)
+            .propagate_natural_height(true)
+            .width_request(300)
+            .child(&query_history_list)
+            .build();
+
+        let history_switch = gtk::Switch::builder()
+            .active(query_history_store.is_enabled())
+            .valign(gtk::Align::Center)
+            .build();
+        let switch_label = gtk::Label::builder()
+            .label(gettext("Save Query History"))
+            .xalign(0.0)
+            .hexpand(true)
+            .build();
+        let switch_row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(12)
+            .build();
+        switch_row.append(&switch_label);
+        switch_row.append(&history_switch);
+
+        let privacy_note = gtk::Label::builder()
+            .label(gettext(
+                "Only queries are saved; filter values may be sensitive.",
+            ))
+            .wrap(true)
+            .xalign(0.0)
+            .max_width_chars(38)
+            .css_classes(["dim-label", "caption"])
+            .build();
+
+        let clear_history_btn = gtk::Button::builder()
+            .label(gettext("Clear History"))
+            .css_classes(["flat"])
+            .halign(gtk::Align::Start)
+            .build();
+
+        let popover_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(8)
+            .margin_top(8)
+            .margin_bottom(8)
+            .margin_start(8)
+            .margin_end(8)
+            .build();
+        popover_box.append(&history_scroll);
+        popover_box.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        popover_box.append(&switch_row);
+        popover_box.append(&privacy_note);
+        popover_box.append(&clear_history_btn);
+
+        let query_history_popover = gtk::Popover::builder().child(&popover_box).build();
+        let query_history_btn = gtk::MenuButton::builder()
+            .icon_name("document-open-recent-symbolic")
+            .tooltip_text(gettext("Recent Queries"))
+            .popover(&query_history_popover)
+            .css_classes(["flat"])
+            .build();
 
         let query_status_label = gtk::Label::builder()
             .xalign(1.0)
@@ -163,6 +280,7 @@ impl DocumentTab {
             .css_classes(["query-bar"])
             .build();
         query_bar.append(&query_entry);
+        query_bar.append(&query_history_btn);
         query_bar.append(&query_status_label);
         query_bar.append(&copy_result_btn);
         query_bar.append(&open_result_btn);
@@ -195,6 +313,7 @@ impl DocumentTab {
         container.append(&query_revealer);
 
         let current_doc: Rc<RefCell<Option<Arc<JsonValue>>>> = Rc::new(RefCell::new(None));
+        let cached_spans: SpanCache = Rc::new(RefCell::new(None));
         let last_query_result_json: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
         let doc_state = Rc::new(RefCell::new(DocState::Empty));
         let query_gen = Rc::new(Cell::new(0u64));
@@ -204,20 +323,29 @@ impl DocumentTab {
         let tab = Self {
             container,
             content_stack,
+            loading_label,
             view_stack,
             raw_view,
             tree_view,
             query_revealer,
             query_entry,
+            query_history_store,
+            query_history_list,
+            query_history_popover,
             query_status_label,
             query_tree_view,
             current_doc,
+            last_parsed_revision: Cell::new(None),
+            cached_spans,
             last_query_result_json,
             doc_state,
             query_gen,
             pending_query_timeout,
             title: RefCell::new(gettext("Untitled")),
             file_path: RefCell::new(None),
+            source_text: RefCell::new(None),
+            is_large_source: Cell::new(false),
+            is_jsonl: Cell::new(false),
             is_modified: Cell::new(false),
             edit_revision: Cell::new(0),
             suppress_modified: Cell::new(false),
@@ -229,6 +357,8 @@ impl DocumentTab {
             &copy_result_btn,
             &open_result_btn,
             &close_query_btn,
+            &history_switch,
+            &clear_history_btn,
             callbacks.on_open_query_result,
         );
         tab
@@ -239,8 +369,39 @@ impl DocumentTab {
         copy_result_btn: &gtk::Button,
         open_result_btn: &gtk::Button,
         close_query_btn: &gtk::Button,
+        history_switch: &gtk::Switch,
+        clear_history_btn: &gtk::Button,
         on_open_query_result: Rc<dyn Fn(String, String)>,
     ) {
+        // Toggle saving query history.
+        {
+            let store = self.query_history_store.clone();
+            history_switch.connect_state_set(move |_, active| {
+                store.set_enabled(active);
+                glib::Propagation::Proceed
+            });
+        }
+
+        // Clear all stored queries.
+        {
+            let store = self.query_history_store.clone();
+            let list_weak = self.query_history_list.downgrade();
+            let popover_weak = self.query_history_popover.downgrade();
+            let entry_weak = self.query_entry.downgrade();
+            let on_toast = Rc::clone(&self.on_toast);
+            clear_history_btn.connect_clicked(move |_| {
+                store.clear();
+                if let (Some(list), Some(popover), Some(entry)) = (
+                    list_weak.upgrade(),
+                    popover_weak.upgrade(),
+                    entry_weak.upgrade(),
+                ) {
+                    rebuild_query_history_list(&list, &store, &entry, &popover);
+                }
+                on_toast(&gettext("Cleared query history"));
+            });
+        }
+
         // Escape in query entry closes drawer.
         {
             let revealer_weak = self.query_revealer.downgrade();
@@ -304,6 +465,13 @@ impl DocumentTab {
     /// Connects callbacks that need an `Rc<DocumentTab>` handle (called once right after wrapping).
     pub fn bind_self(self_rc: &Rc<Self>) {
         let tab_weak = Rc::downgrade(self_rc);
+        self_rc.tree_view.set_on_show_in_raw(Rc::new(move |path| {
+            if let Some(tab) = tab_weak.upgrade() {
+                tab.jump_to_raw(path);
+            }
+        }));
+
+        let tab_weak = Rc::downgrade(self_rc);
         self_rc.raw_view.set_on_parsed(Rc::new(move |parsed| {
             let Some(tab) = tab_weak.upgrade() else {
                 return;
@@ -311,20 +479,30 @@ impl DocumentTab {
             match parsed {
                 None => {
                     tab.current_doc.borrow_mut().take();
+                    tab.last_parsed_revision.set(None);
+                    tab.cached_spans.borrow_mut().take();
                     tab.doc_state.replace(DocState::Empty);
                     tab.tree_view.clear();
+                    tab.tree_view.set_show_in_raw_enabled(false);
                     tab.schedule_query();
                 }
                 Some(Ok((doc, stats))) => {
+                    let rev = tab.edit_revision.get();
                     tab.current_doc.borrow_mut().replace(Arc::clone(&doc));
+                    tab.last_parsed_revision.set(Some(rev));
+                    tab.cached_spans.borrow_mut().take();
                     tab.doc_state.replace(DocState::Valid(stats));
                     tab.tree_view.set_document(doc);
+                    tab.tree_view.set_show_in_raw_enabled(true);
                     tab.schedule_query();
                 }
                 Some(Err(err)) => {
                     tab.current_doc.borrow_mut().take();
+                    tab.last_parsed_revision.set(None);
+                    tab.cached_spans.borrow_mut().take();
                     tab.doc_state.replace(DocState::Invalid(err.clone()));
                     tab.tree_view.set_invalid(&err);
+                    tab.tree_view.set_show_in_raw_enabled(false);
                     tab.clear_query_result(&gettext("Fix JSON errors to run queries"));
                 }
             }
@@ -338,8 +516,17 @@ impl DocumentTab {
                     tab.edit_revision
                         .set(tab.edit_revision.get().wrapping_add(1));
                     tab.is_modified.set(true);
+                    tab.cached_spans.borrow_mut().take();
+                    tab.tree_view.set_show_in_raw_enabled(false);
                 }
                 (tab.on_state_changed)();
+            }
+        });
+
+        let tab_weak = Rc::downgrade(self_rc);
+        self_rc.query_history_popover.connect_show(move |_| {
+            if let Some(tab) = tab_weak.upgrade() {
+                tab.refresh_history_popover();
             }
         });
 
@@ -494,6 +681,7 @@ impl DocumentTab {
                     tab.last_query_result_json.borrow_mut().replace(pretty);
                     tab.query_tree_view.set_document(Arc::new(res.value));
                     tab.set_query_action_buttons_sensitive(true);
+                    tab.query_history_store.record_success(&expr);
                 }
                 Err(err) => {
                     tab.query_entry.add_css_class("error");
@@ -505,6 +693,15 @@ impl DocumentTab {
                 }
             }
         });
+    }
+
+    fn refresh_history_popover(&self) {
+        rebuild_query_history_list(
+            &self.query_history_list,
+            &self.query_history_store,
+            &self.query_entry,
+            &self.query_history_popover,
+        );
     }
 
     pub fn widget(&self) -> &gtk::Box {
@@ -535,6 +732,14 @@ impl DocumentTab {
         self.file_path.borrow().clone()
     }
 
+    pub fn is_jsonl(&self) -> bool {
+        self.is_jsonl.get()
+    }
+
+    pub fn is_large_source(&self) -> bool {
+        self.is_large_source.get()
+    }
+
     pub fn is_modified(&self) -> bool {
         self.is_modified.get()
     }
@@ -543,7 +748,19 @@ impl DocumentTab {
         self.edit_revision.get()
     }
 
+    /// Returns the authoritative document text as `Arc<str>` (never the empty editor
+    /// buffer when a large file is backed by retained `source_text`).
+    pub fn raw_text_arc(&self) -> Arc<str> {
+        if let Some(src) = self.source_text.borrow().as_ref() {
+            return Arc::clone(src);
+        }
+        Arc::from(self.raw_view.text())
+    }
+
     pub fn raw_text(&self) -> String {
+        if let Some(src) = self.source_text.borrow().as_ref() {
+            return src.to_string();
+        }
         self.raw_view.text()
     }
 
@@ -579,6 +796,9 @@ impl DocumentTab {
     }
 
     pub fn has_raw_content(&self) -> bool {
+        if let Some(src) = self.source_text.borrow().as_ref() {
+            return !src.is_empty();
+        }
         !self.raw_view.is_empty()
     }
 
@@ -595,6 +815,13 @@ impl DocumentTab {
     }
 
     pub fn set_search_active(&self, active: bool) {
+        if self.is_large_source.get()
+            && self.view_stack.visible_child_name().as_deref() != Some("tree")
+        {
+            self.view_stack.set_visible_child_name("tree");
+            self.tree_view.set_search_active(active);
+            return;
+        }
         if self.view_stack.visible_child_name().as_deref() == Some("tree") {
             self.tree_view.set_search_active(active);
         } else {
@@ -619,21 +846,172 @@ impl DocumentTab {
         }
     }
 
-    pub fn load_text(&self, text: &str, title: Option<&str>, file_path: Option<String>) {
-        self.suppress_modified.set(true);
-        let highlighted = self.raw_view.set_text(text);
-        self.suppress_modified.set(false);
+    pub fn load_text(self: &Rc<Self>, text: &str, title: Option<&str>, file_path: Option<String>) {
+        self.load_arc_text(Arc::from(text), title, file_path);
+    }
+
+    /// Loads an `Arc<str>` document without copying. Files over 1 MiB or containing a line
+    /// longer than 100,000 bytes skip `GtkTextBuffer::set_text()` completely, parse off-thread,
+    /// show a spinner, and open straight into Tree View with a read-only Raw fallback page.
+    pub fn load_arc_text(
+        self: &Rc<Self>,
+        text: Arc<str>,
+        title: Option<&str>,
+        file_path: Option<String>,
+    ) {
+        let jsonl = file_path
+            .as_deref()
+            .is_some_and(jsonlens_core::is_jsonl_path)
+            || title.is_some_and(jsonlens_core::is_jsonl_path);
+        let large = is_large_source(&text);
+
+        self.is_jsonl.set(jsonl);
+        self.is_large_source.set(large);
+        self.raw_view.set_jsonl_mode(jsonl);
         self.edit_revision
             .set(self.edit_revision.get().wrapping_add(1));
         self.is_modified.set(false);
-        self.raw_view.parse_now();
+        self.cached_spans.borrow_mut().take();
+        self.last_parsed_revision.set(None);
+
         let display_title = title
             .filter(|t| !t.is_empty())
             .map(ToOwned::to_owned)
             .unwrap_or_else(|| gettext("Untitled"));
         self.title.replace(display_title);
         self.file_path.replace(file_path);
+
+        if large && !jsonl {
+            let byte_len = text.len();
+            self.source_text.replace(Some(Arc::clone(&text)));
+            self.suppress_modified.set(true);
+            self.raw_view.show_too_large_page(byte_len);
+            self.suppress_modified.set(false);
+            self.tree_view.set_show_in_raw_enabled(false);
+            self.loading_label.set_label(&format!(
+                "{} ({})",
+                gettext("Loading JSON…"),
+                jsonlens_core::format_bytes(byte_len)
+            ));
+            self.content_stack.set_visible_child_name("loading");
+            (self.on_state_changed)();
+
+            let rev = self.edit_revision.get();
+            let tab_weak = Rc::downgrade(self);
+            let worker_text = Arc::clone(&text);
+            glib::spawn_future_local(async move {
+                let parsed =
+                    gio::spawn_blocking(move || jsonlens_core::parse_json_with_stats(&worker_text))
+                        .await;
+                let Some(tab) = tab_weak.upgrade() else {
+                    return;
+                };
+                if tab.edit_revision.get() != rev {
+                    return;
+                }
+                let Ok(outcome) = parsed else {
+                    return;
+                };
+                match outcome {
+                    Ok((value, stats)) => {
+                        let doc = Arc::new(value);
+                        tab.current_doc.borrow_mut().replace(Arc::clone(&doc));
+                        tab.last_parsed_revision.set(Some(rev));
+                        tab.doc_state.replace(DocState::Valid(stats));
+                        tab.tree_view.set_document(doc);
+                        tab.tree_view.set_show_in_raw_enabled(false);
+                        tab.content_stack.set_visible_child_name("viewer");
+                        tab.view_stack.set_visible_child_name("tree");
+                        tab.schedule_query();
+                    }
+                    Err(err) => {
+                        tab.current_doc.borrow_mut().take();
+                        tab.last_parsed_revision.set(None);
+                        tab.doc_state.replace(DocState::Invalid(err.clone()));
+                        tab.tree_view.set_invalid(&err);
+                        tab.content_stack.set_visible_child_name("viewer");
+                        tab.view_stack.set_visible_child_name("tree");
+                        tab.clear_query_result(&gettext("Fix JSON errors to run queries"));
+                    }
+                }
+                (tab.on_state_changed)();
+            });
+            return;
+        }
+
+        if jsonl {
+            self.raw_view.clear_error_banner();
+            self.tree_view.set_show_in_raw_enabled(false);
+            if large {
+                self.source_text.replace(Some(Arc::clone(&text)));
+                self.suppress_modified.set(true);
+                self.raw_view.show_too_large_page(text.len());
+                self.suppress_modified.set(false);
+                self.loading_label.set_label(&format!(
+                    "{} ({})",
+                    gettext("Loading JSON Lines…"),
+                    jsonlens_core::format_bytes(text.len())
+                ));
+                self.content_stack.set_visible_child_name("loading");
+            } else {
+                self.source_text.borrow_mut().take();
+                self.raw_view.show_editor_page();
+                self.suppress_modified.set(true);
+                let _ = self.raw_view.set_text(&text);
+                self.suppress_modified.set(false);
+                self.content_stack.set_visible_child_name("viewer");
+            }
+            let rev = self.edit_revision.get();
+            let tab_weak = Rc::downgrade(self);
+            let worker_text = Arc::clone(&text);
+            glib::spawn_future_local(async move {
+                let parsed =
+                    gio::spawn_blocking(move || jsonlens_core::parse_jsonl(&worker_text)).await;
+                let Some(tab) = tab_weak.upgrade() else {
+                    return;
+                };
+                if !tab.is_jsonl.get() || tab.edit_revision.get() != rev {
+                    return;
+                }
+                let Ok(doc) = parsed else {
+                    return;
+                };
+                let stats = doc.stats();
+                let search_doc = Arc::new(doc.valid_values_array());
+                tab.current_doc.borrow_mut().replace(search_doc);
+                tab.tree_view.set_jsonl_records(&doc);
+                if let Some(first_err) = doc.first_error.clone() {
+                    if !large {
+                        tab.raw_view.show_error(first_err);
+                    }
+                } else {
+                    tab.raw_view.clear_error_banner();
+                }
+                tab.doc_state.replace(DocState::JsonLines {
+                    valid_count: doc.valid_count,
+                    error_count: doc.error_count,
+                    stats,
+                });
+                tab.content_stack.set_visible_child_name("viewer");
+                if large {
+                    tab.view_stack.set_visible_child_name("tree");
+                }
+                tab.schedule_query();
+                (tab.on_state_changed)();
+            });
+            (self.on_toast)(&gettext("Opened JSON Lines in read-only safe mode"));
+            (self.on_state_changed)();
+            return;
+        }
+
+        self.source_text.borrow_mut().take();
+        self.raw_view.show_editor_page();
+        self.suppress_modified.set(true);
+        let highlighted = self.raw_view.set_text(&text);
+        self.suppress_modified.set(false);
         self.content_stack.set_visible_child_name("viewer");
+        self.raw_view.parse_now();
+
         if !highlighted {
             (self.on_toast)(&gettext(
                 "Syntax highlighting paused for large or long-line JSON",
@@ -642,13 +1020,125 @@ impl DocumentTab {
         (self.on_state_changed)();
     }
 
+    pub fn is_jump_available(&self) -> bool {
+        !self.is_jsonl.get()
+            && !self.is_large_source.get()
+            && self.is_viewing()
+            && matches!(self.doc_state.borrow().clone(), DocState::Valid(_))
+            && self.last_parsed_revision.get() == Some(self.edit_revision.get())
+    }
+
+    pub fn is_tree_active(&self) -> bool {
+        self.view_stack.visible_child_name().as_deref() == Some("tree")
+    }
+
+    async fn ensure_span_index(self: &Rc<Self>) -> Option<(Arc<String>, Arc<SpanIndex>)> {
+        if !self.is_jump_available() {
+            return None;
+        }
+        let rev = self.edit_revision.get();
+        if let Some((cached_rev, text, index)) = self.cached_spans.borrow().as_ref() {
+            if *cached_rev == rev {
+                return Some((Arc::clone(text), Arc::clone(index)));
+            }
+        }
+
+        let text = Arc::new(self.raw_view.text());
+        let text_worker = Arc::clone(&text);
+        let built = gio::spawn_blocking(move || SpanIndex::build(&text_worker)).await;
+        if self.edit_revision.get() != rev {
+            return None;
+        }
+        match built {
+            Ok(Ok(idx)) => {
+                let idx = Arc::new(idx);
+                self.cached_spans
+                    .borrow_mut()
+                    .replace((rev, Arc::clone(&text), Arc::clone(&idx)));
+                Some((text, idx))
+            }
+            _ => None,
+        }
+    }
+
+    /// Jumps from the selected Tree node to its exact source span in Raw View.
+    pub fn jump_to_raw(self: &Rc<Self>, path: Vec<PathSegment>) {
+        if !self.is_jump_available() {
+            (self.on_toast)(&gettext("Fix JSON errors before jumping to Raw View"));
+            return;
+        }
+        let tab_weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let Some(tab) = tab_weak.upgrade() else {
+                return;
+            };
+            let Some((text, index)) = tab.ensure_span_index().await else {
+                return;
+            };
+            if let Some(span) = index.span_for_path(&text, &path) {
+                tab.view_stack.set_visible_child_name("raw");
+                tab.raw_view.select_byte_span(
+                    &text,
+                    span.value_start as usize,
+                    span.value_end as usize,
+                );
+            } else {
+                (tab.on_toast)(&gettext("Could not locate node in source"));
+            }
+        });
+    }
+
+    /// Jumps from the current Raw View cursor to the enclosing node in Tree View.
+    pub fn jump_to_tree(self: &Rc<Self>) {
+        if !self.is_jump_available() {
+            (self.on_toast)(&gettext("Fix JSON errors before jumping to Tree View"));
+            return;
+        }
+        let (line, col) = self.raw_view.cursor_line_col();
+        let tab_weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let Some(tab) = tab_weak.upgrade() else {
+                return;
+            };
+            let Some((text, index)) = tab.ensure_span_index().await else {
+                return;
+            };
+            let byte_offset = line_col_to_byte_offset(&text, line, col);
+            if let Some(path) = index.path_at_byte(&text, byte_offset) {
+                tab.view_stack.set_visible_child_name("tree");
+                tab.tree_view.reveal_path(&path);
+                tab.tree_view.list_view().grab_focus();
+            }
+        });
+    }
+
+    /// Jumps between Tree and Raw view depending on which view is currently visible.
+    pub fn jump_across_views(self: &Rc<Self>) {
+        if self.is_tree_active() {
+            if let Some(path) = self.tree_view.selected_path() {
+                self.jump_to_raw(path);
+            }
+        } else {
+            self.jump_to_tree();
+        }
+    }
+
     /// Replaces the raw text with an already-parsed formatted/minified result to avoid re-parsing.
     pub fn apply_formatted(&self, text: &str, doc: Arc<JsonValue>, stats: DocumentStats) {
+        self.suppress_modified.set(true);
         let highlighted = self.raw_view.set_text(text);
+        self.suppress_modified.set(false);
+        self.edit_revision
+            .set(self.edit_revision.get().wrapping_add(1));
+        self.is_modified.set(true);
         self.raw_view.cancel_pending_validation();
         self.current_doc.borrow_mut().replace(Arc::clone(&doc));
+        self.last_parsed_revision
+            .set(Some(self.edit_revision.get()));
+        self.cached_spans.borrow_mut().take();
         self.doc_state.replace(DocState::Valid(stats));
         self.tree_view.set_document(doc);
+        self.tree_view.set_show_in_raw_enabled(true);
         if !highlighted {
             (self.on_toast)(&gettext(
                 "Syntax highlighting paused for large or long-line JSON",
@@ -667,4 +1157,76 @@ impl DocumentTab {
 
 fn serde_json_pretty(value: &JsonValue) -> String {
     jsonlens_core::tree::raw_value_json(value)
+}
+
+fn rebuild_query_history_list(
+    list: &gtk::Box,
+    store: &QueryHistoryStore,
+    entry: &gtk::Entry,
+    popover: &gtk::Popover,
+) {
+    while let Some(child) = list.first_child() {
+        list.remove(&child);
+    }
+
+    let entries = store.entries();
+    if entries.is_empty() {
+        let empty = gtk::Label::builder()
+            .label(gettext("No recent queries yet"))
+            .xalign(0.0)
+            .margin_top(6)
+            .margin_bottom(6)
+            .margin_start(6)
+            .margin_end(6)
+            .css_classes(["dim-label", "caption"])
+            .build();
+        list.append(&empty);
+        return;
+    }
+
+    for expr in entries {
+        let label = gtk::Label::builder()
+            .label(&expr)
+            .xalign(0.0)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .css_classes(["monospace"])
+            .build();
+        let btn = gtk::Button::builder()
+            .child(&label)
+            .tooltip_text(&expr)
+            .css_classes(["flat"])
+            .build();
+        let entry_weak = entry.downgrade();
+        let popover_weak = popover.downgrade();
+        btn.connect_clicked(move |_| {
+            if let Some(e) = entry_weak.upgrade() {
+                e.set_text(&expr);
+                e.grab_focus();
+                e.set_position(-1);
+                e.emit_activate();
+            }
+            if let Some(p) = popover_weak.upgrade() {
+                p.popdown();
+            }
+        });
+        list.append(&btn);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn large_source_text_takes_precedence_over_empty_editor_buffer() {
+        let original: Arc<str> = Arc::from("[{\"id\":1,\"emoji\":\"🚀\"}]");
+        assert_eq!(
+            resolve_document_source(Some(&original), "").as_bytes(),
+            original.as_bytes()
+        );
+        assert_eq!(
+            resolve_document_source(None, "{\"ok\":true}"),
+            "{\"ok\":true}"
+        );
+    }
 }

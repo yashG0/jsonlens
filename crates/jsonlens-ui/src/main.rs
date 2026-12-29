@@ -2,6 +2,7 @@ mod app;
 mod close_guard;
 mod config;
 mod document_tab;
+mod query_history;
 mod raw_view;
 mod tree_view;
 mod window;

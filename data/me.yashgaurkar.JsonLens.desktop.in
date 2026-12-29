@@ -7,6 +7,6 @@ Terminal=false
 Type=Application
 Categories=Development;
 Keywords=JSON;Viewer;Inspector;Formatter;JSONPath;GTK;
-MimeType=application/json;application/ld+json;text/json;
+MimeType=application/json;application/ld+json;text/json;application/x-ndjson;application/jsonl;
 StartupNotify=true
 DBusActivatable=true

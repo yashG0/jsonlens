@@ -152,6 +152,7 @@ impl JsonlensApplication {
         self.set_accels_for_action("win.minify", &["<Control><Shift>m"]);
         self.set_accels_for_action("win.view-tree", &["<Control>1"]);
         self.set_accels_for_action("win.view-raw", &["<Control>2"]);
+        self.set_accels_for_action("win.jump-view", &["<Control>g"]);
     }
 
     fn load_css(&self) {
@@ -183,16 +184,55 @@ impl JsonlensApplication {
             .application_icon("me.yashgaurkar.JsonLens")
             .developer_name("Yash Gaurkar")
             .version(VERSION)
+            .release_notes_version(VERSION)
+            .release_notes(
+                "<p>Find and navigate data faster in large JSON and JSON Lines files.</p>\
+                 <ul>\
+                 <li>Large-file mode (&gt; 1 MiB or &gt; 100 KB line): skips raw editor load, keeps exact Arc&lt;str&gt; source, shows spinner, and opens directly into Tree View</li>\
+                 <li>Keys and Values scope toggles and 10,000-match cap indicator in Tree View search</li>\
+                 <li>Jump between views with Show in Raw and Show in Tree (Ctrl+G)</li>\
+                 <li>Source-span index supporting UTF-8 BOM, escapes, Unicode, and duplicate keys</li>\
+                 <li>Read-only safe mode for JSON Lines (.jsonl, .ndjson) with per-line error isolation</li>\
+                 <li>Opt-in JSONPath query history (last 20 successful queries) with privacy notice and Clear action</li>\
+                 <li>Eliminated ~2 second GtkSourceView stall on huge minified lines by detaching language when paused</li>\
+                 </ul>",
+            )
             .comments(gettext(
-                "Fast native GNOME JSON viewer, formatter, and inspector.",
+                "Fast native GNOME JSON viewer, formatter, and inspector built with Rust, GTK4, Libadwaita, and GtkSourceView 5.",
             ))
             .website("https://github.com/yashG0/jsonlens")
             .issue_url("https://github.com/yashG0/jsonlens/issues")
+            .support_url("https://github.com/yashG0/jsonlens/issues")
             .developers(vec!["Yash Gaurkar"])
+            .designers(vec!["Yash Gaurkar"])
             .translator_credits(gettext("translator-credits"))
             .copyright("© 2026 Yash Gaurkar")
             .license_type(gtk::License::Gpl30)
             .build();
+
+        about.add_link(
+            &gettext("Source Code"),
+            "https://github.com/yashG0/jsonlens",
+        );
+        about.add_link(
+            &gettext("Changelog"),
+            "https://github.com/yashG0/jsonlens/blob/main/CHANGELOG.md",
+        );
+        about.add_link(
+            &gettext("Documentation"),
+            "https://github.com/yashG0/jsonlens#readme",
+        );
+        about.add_acknowledgement_section(
+            Some(&gettext("Built With")),
+            &[
+                "Rust",
+                "GTK4",
+                "Libadwaita",
+                "GtkSourceView 5",
+                "serde_json",
+                "regex",
+            ],
+        );
 
         about.present(window.as_ref());
     }

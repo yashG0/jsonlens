@@ -25,6 +25,12 @@ pub fn should_enable_highlighting(text: &str) -> bool {
         .all(|line| line.len() <= MAX_HIGHLIGHT_LINE_BYTES)
 }
 
+/// Returns `true` when a JSON document exceeds the safe inline-editor threshold
+/// (> 1 MiB or any single line > 100,000 bytes) and must skip `GtkTextBuffer::set_text()`.
+pub fn is_large_source(text: &str) -> bool {
+    !should_enable_highlighting(text)
+}
+
 /// Scales validation debounce delay proportionally to document size so large edits stay responsive.
 pub fn validation_debounce_for_len(char_len: usize) -> Duration {
     if char_len > 2_000_000 {
@@ -40,27 +46,32 @@ pub type ParsedCallback = Rc<dyn Fn(Option<Result<(Arc<JsonValue>, DocumentStats
 
 /// Syntax-highlighted JSON viewer/editor with async validation banner and search bar.
 pub struct RawView {
-    container: gtk::Box,
+    container: gtk::Stack,
+    too_large_page: adw::StatusPage,
     error_banner: adw::Banner,
     search_bar: gtk::SearchBar,
     search_entry: gtk::SearchEntry,
     match_label: gtk::Label,
     view: sourceview5::View,
     buffer: sourceview5::Buffer,
+    json_language: Option<sourceview5::Language>,
     search_settings: sourceview5::SearchSettings,
     search_context: sourceview5::SearchContext,
     current_error: Rc<RefCell<Option<JsonError>>>,
     validation_gen: Rc<Cell<u64>>,
     pending_timeout: Rc<RefCell<Option<glib::SourceId>>>,
     on_parsed: Rc<RefCell<Option<ParsedCallback>>>,
+    jsonl_mode: Rc<Cell<bool>>,
+    too_large_mode: Cell<bool>,
     _dark_handler_id: Option<glib::SignalHandlerId>,
 }
 
 impl RawView {
     pub fn new() -> Self {
         let buffer = sourceview5::Buffer::new(None);
-        if let Some(lang) = sourceview5::LanguageManager::default().language("json") {
-            buffer.set_language(Some(&lang));
+        let json_language = sourceview5::LanguageManager::default().language("json");
+        if let Some(ref lang) = json_language {
+            buffer.set_language(Some(lang));
             buffer.set_highlight_syntax(true);
         }
 
@@ -180,34 +191,75 @@ impl RawView {
             .build();
         search_bar.connect_entry(&search_entry);
 
-        let container = gtk::Box::builder()
+        let editor_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .hexpand(true)
             .vexpand(true)
             .build();
-        container.append(&error_banner);
-        container.append(&search_bar);
-        container.append(&scrolled_window);
+        editor_box.append(&error_banner);
+        editor_box.append(&search_bar);
+        editor_box.append(&scrolled_window);
+
+        let copy_btn = gtk::Button::builder()
+            .label(gettext("Copy"))
+            .action_name("win.copy-document")
+            .css_classes(["pill"])
+            .build();
+        let save_as_btn = gtk::Button::builder()
+            .label(gettext("Save As…"))
+            .action_name("win.save-as")
+            .css_classes(["suggested-action", "pill"])
+            .build();
+        let too_large_actions = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(12)
+            .halign(gtk::Align::Center)
+            .build();
+        too_large_actions.append(&copy_btn);
+        too_large_actions.append(&save_as_btn);
+
+        let too_large_page = adw::StatusPage::builder()
+            .icon_name("dialog-information-symbolic")
+            .title(gettext("File too large to edit"))
+            .description(gettext(
+                "Explore this file in Tree View. Raw editing, Format, and Minify are disabled to keep JsonLens responsive.",
+            ))
+            .child(&too_large_actions)
+            .build();
+
+        let container = gtk::Stack::builder()
+            .transition_type(gtk::StackTransitionType::Crossfade)
+            .hexpand(true)
+            .vexpand(true)
+            .build();
+        container.add_named(&editor_box, Some("editor"));
+        container.add_named(&too_large_page, Some("too_large"));
+        container.set_visible_child_name("editor");
 
         let current_error: Rc<RefCell<Option<JsonError>>> = Rc::new(RefCell::new(None));
         let validation_gen = Rc::new(Cell::new(0u64));
         let pending_timeout: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
         let on_parsed: Rc<RefCell<Option<ParsedCallback>>> = Rc::new(RefCell::new(None));
+        let jsonl_mode = Rc::new(Cell::new(false));
 
         let raw_view = Self {
             container,
+            too_large_page,
             error_banner,
             search_bar,
             search_entry,
             match_label,
             view,
             buffer,
+            json_language,
             search_settings,
             search_context,
             current_error,
             validation_gen,
             pending_timeout,
             on_parsed,
+            jsonl_mode,
+            too_large_mode: Cell::new(false),
             _dark_handler_id: Some(dark_handler_id),
         };
 
@@ -251,8 +303,12 @@ impl RawView {
             let validation_gen = Rc::clone(&self.validation_gen);
             let pending_timeout = Rc::clone(&self.pending_timeout);
             let on_parsed = Rc::clone(&self.on_parsed);
+            let jsonl_mode = Rc::clone(&self.jsonl_mode);
 
             self.buffer.connect_changed(move |_| {
+                if jsonl_mode.get() {
+                    return;
+                }
                 Self::schedule_validation(
                     &buffer_weak,
                     &banner_weak,
@@ -687,8 +743,37 @@ impl RawView {
         }
     }
 
-    pub fn widget(&self) -> &gtk::Box {
+    pub fn widget(&self) -> &gtk::Stack {
         &self.container
+    }
+
+    pub fn show_too_large_page(&self, byte_len: usize) {
+        self.too_large_mode.set(true);
+        self.cancel_pending_validation();
+        self.buffer.set_highlight_syntax(false);
+        self.buffer.set_language(None);
+        if self.buffer.char_count() > 0 {
+            self.buffer.set_text("");
+        }
+        self.view.set_editable(false);
+        self.too_large_page.set_description(Some(&format!(
+            "{} · {}",
+            jsonlens_core::format_bytes(byte_len),
+            gettext(
+                "Explore this file in Tree View. Raw editing, Format, and Minify are disabled to keep JsonLens responsive."
+            ),
+        )));
+        self.container.set_visible_child_name("too_large");
+    }
+
+    pub fn show_editor_page(&self) {
+        self.too_large_mode.set(false);
+        self.view.set_editable(!self.jsonl_mode.get());
+        self.container.set_visible_child_name("editor");
+    }
+
+    pub fn is_too_large_mode(&self) -> bool {
+        self.too_large_mode.get()
     }
 
     pub fn buffer(&self) -> &sourceview5::Buffer {
@@ -710,11 +795,17 @@ impl RawView {
     /// Returns `true` if syntax highlighting is enabled for the new text.
     pub fn set_text(&self, text: &str) -> bool {
         let highlight = should_enable_highlighting(text);
-        self.buffer.set_highlight_syntax(highlight);
+        if highlight {
+            self.buffer.set_language(self.json_language.as_ref());
+            self.buffer.set_highlight_syntax(true);
+        } else {
+            // Detach language completely so GtkSourceContextEngine stops scanning long lines.
+            self.buffer.set_highlight_syntax(false);
+            self.buffer.set_language(None);
+        }
 
-        self.buffer.begin_user_action();
+        // sourceview5::Buffer::set_text is already an irreversible action; don't wrap in user_action.
         self.buffer.set_text(text);
-        self.buffer.end_user_action();
 
         let start = self.buffer.start_iter();
         self.buffer.place_cursor(&start);
@@ -756,10 +847,46 @@ impl RawView {
         );
     }
 
+    pub fn set_jsonl_mode(&self, enabled: bool) {
+        self.jsonl_mode.set(enabled);
+        self.view.set_editable(!enabled);
+        self.view.set_cursor_visible(true);
+        if enabled {
+            self.cancel_pending_validation();
+        }
+    }
+
+    pub fn clear_error_banner(&self) {
+        self.current_error.borrow_mut().take();
+        self.error_banner.set_revealed(false);
+    }
+
     pub fn show_error(&self, err: JsonError) {
         self.error_banner.set_title(&err.to_string());
         self.error_banner.set_revealed(true);
         self.current_error.borrow_mut().replace(err);
+    }
+
+    /// Returns the cursor's 0-based `(line, utf8_byte_index_in_line)`.
+    pub fn cursor_line_col(&self) -> (i32, i32) {
+        let iter = self.buffer.iter_at_mark(&self.buffer.get_insert());
+        (iter.line(), iter.line_index())
+    }
+
+    /// Selects and scrolls to the exact UTF-8 `(start_byte, end_byte)` span in the buffer.
+    pub fn select_byte_span(&self, text: &str, start_byte: usize, end_byte: usize) {
+        let (sl, sc) = jsonlens_core::byte_offset_to_line_col(text, start_byte);
+        let (el, ec) = jsonlens_core::byte_offset_to_line_col(text, end_byte);
+        let (Some(mut start_iter), Some(end_iter)) = (
+            self.buffer.iter_at_line_index(sl, sc),
+            self.buffer.iter_at_line_index(el, ec),
+        ) else {
+            return;
+        };
+        self.buffer.select_range(&start_iter, &end_iter);
+        self.view.grab_focus();
+        self.view
+            .scroll_to_iter(&mut start_iter, 0.25, true, 0.0, 0.5);
     }
 
     pub fn set_search_active(&self, active: bool) {
@@ -792,12 +919,15 @@ mod tests {
     #[test]
     fn disables_highlighting_for_large_or_long_single_line_json() {
         assert!(should_enable_highlighting(r#"{"small": true}"#));
+        assert!(!is_large_source(r#"{"small": true}"#));
 
         let long_line = "x".repeat(MAX_HIGHLIGHT_LINE_BYTES + 1);
         assert!(!should_enable_highlighting(&long_line));
+        assert!(is_large_source(&long_line));
 
         let big_multiline = "a\n".repeat((MAX_HIGHLIGHT_BYTES / 2) + 10);
         assert!(!should_enable_highlighting(&big_multiline));
+        assert!(is_large_source(&big_multiline));
     }
 
     #[test]

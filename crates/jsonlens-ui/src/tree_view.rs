@@ -27,11 +27,12 @@ const TYPE_CSS_CLASSES: &[&str] = &[
 ];
 
 struct NodeData {
-    doc: Arc<JsonValue>,
+    doc: Option<Arc<JsonValue>>,
     segments: Vec<PathSegment>,
     key_display: String,
     raw_key: Option<String>,
     is_index: bool,
+    is_error: bool,
     value_preview: String,
     value_kind: ValueKind,
     child_count: usize,
@@ -73,15 +74,49 @@ impl JsonNodeObject {
         let value_kind = value_kind(&doc);
         let child_count = child_count(&doc);
         Self::from_data(NodeData {
-            doc,
+            doc: Some(doc),
             segments: Vec::new(),
             key_display: "$".to_string(),
             raw_key: None,
             is_index: true,
+            is_error: false,
             value_preview,
             value_kind,
             child_count,
             json_path: "$".to_string(),
+        })
+    }
+
+    pub fn new_jsonl_record(line_number: usize, doc: Arc<JsonValue>) -> Self {
+        let value_preview = value_preview(&doc);
+        let value_kind = value_kind(&doc);
+        let child_count = child_count(&doc);
+        Self::from_data(NodeData {
+            doc: Some(doc),
+            segments: Vec::new(),
+            key_display: format!("Line {line_number}:"),
+            raw_key: Some(format!("Line {line_number}")),
+            is_index: true,
+            is_error: false,
+            value_preview,
+            value_kind,
+            child_count,
+            json_path: format!("$[line {line_number}]"),
+        })
+    }
+
+    pub fn new_jsonl_error(line_number: usize, err: &JsonError) -> Self {
+        Self::from_data(NodeData {
+            doc: None,
+            segments: Vec::new(),
+            key_display: format!("Line {line_number}:"),
+            raw_key: Some(format!("Line {line_number}")),
+            is_index: true,
+            is_error: true,
+            value_preview: format!("⚠ {}", err.message),
+            value_kind: ValueKind::Null,
+            child_count: 0,
+            json_path: format!("$[line {line_number}]"),
         })
     }
 
@@ -113,6 +148,14 @@ impl JsonNodeObject {
             .borrow()
             .as_ref()
             .is_some_and(|d| d.is_index)
+    }
+
+    pub fn is_error(&self) -> bool {
+        self.imp()
+            .data
+            .borrow()
+            .as_ref()
+            .is_some_and(|d| d.is_error)
     }
 
     pub fn value_preview(&self) -> String {
@@ -155,10 +198,20 @@ impl JsonNodeObject {
             .unwrap_or_else(|| "$".to_string())
     }
 
+    pub fn path_segments(&self) -> Vec<PathSegment> {
+        self.imp()
+            .data
+            .borrow()
+            .as_ref()
+            .map(|d| d.segments.clone())
+            .unwrap_or_default()
+    }
+
     pub fn raw_value_json(&self) -> Option<String> {
         let borrow = self.imp().data.borrow();
         let data = borrow.as_ref()?;
-        let val = resolve_value(&data.doc, &data.segments)?;
+        let doc = data.doc.as_ref()?;
+        let val = resolve_value(doc, &data.segments)?;
         Some(raw_value_json(val))
     }
 
@@ -166,7 +219,8 @@ impl JsonNodeObject {
     pub fn build_children_model(&self) -> Option<gio::ListModel> {
         let borrow = self.imp().data.borrow();
         let data = borrow.as_ref()?;
-        let value = resolve_value(&data.doc, &data.segments)?;
+        let doc = data.doc.as_ref()?;
+        let value = resolve_value(doc, &data.segments)?;
         if !is_expandable(value) {
             return None;
         }
@@ -180,11 +234,12 @@ impl JsonNodeObject {
                     segments.push(PathSegment::Key(key.clone()));
 
                     let node = Self::from_data(NodeData {
-                        doc: Arc::clone(&data.doc),
+                        doc: Some(Arc::clone(doc)),
                         segments,
                         key_display: format!("{key}:"),
                         raw_key: Some(key.clone()),
                         is_index: false,
+                        is_error: false,
                         value_preview: value_preview(child_val),
                         value_kind: value_kind(child_val),
                         child_count: child_count(child_val),
@@ -200,11 +255,12 @@ impl JsonNodeObject {
                     segments.push(PathSegment::Index(idx));
 
                     let node = Self::from_data(NodeData {
-                        doc: Arc::clone(&data.doc),
+                        doc: Some(Arc::clone(doc)),
                         segments,
                         key_display: format!("[{idx}]"),
                         raw_key: None,
                         is_index: true,
+                        is_error: false,
                         value_preview: value_preview(child_val),
                         value_kind: value_kind(child_val),
                         child_count: child_count(child_val),
@@ -221,11 +277,15 @@ impl JsonNodeObject {
 }
 
 type ToastCallback = Rc<dyn Fn(&str)>;
+type ShowInRawCallback = Rc<dyn Fn(Vec<PathSegment>)>;
+type ShowInRawSlot = Rc<RefCell<Option<ShowInRawCallback>>>;
 
 struct TreeSearchState {
     search_bar: gtk::SearchBar,
     search_entry: gtk::SearchEntry,
     match_label: gtk::Label,
+    keys_toggle: gtk::ToggleButton,
+    values_toggle: gtk::ToggleButton,
     case_toggle: gtk::ToggleButton,
     regex_toggle: gtk::ToggleButton,
     matches: Rc<RefCell<Vec<TreeMatch>>>,
@@ -235,6 +295,7 @@ struct TreeSearchState {
     cancel_flag: Rc<RefCell<Arc<AtomicBool>>>,
     pending_timeout: Rc<RefCell<Option<glib::SourceId>>>,
     current_doc: Rc<RefCell<Option<Arc<JsonValue>>>>,
+    jsonl_valid_rows: Rc<RefCell<Option<Vec<u32>>>>,
     tree_model: gtk::TreeListModel,
     selection: gtk::SingleSelection,
     list_view: gtk::ListView,
@@ -278,8 +339,8 @@ impl TreeSearchState {
             query,
             case_sensitive: self.case_toggle.is_active(),
             regex: self.regex_toggle.is_active(),
-            match_keys: true,
-            match_values: true,
+            match_keys: self.keys_toggle.is_active(),
+            match_values: self.values_toggle.is_active(),
         };
 
         let matches_ref = Rc::clone(&self.matches);
@@ -293,6 +354,7 @@ impl TreeSearchState {
         let selection = self.selection.clone();
         let list_view_weak = self.list_view.downgrade();
         let doc_for_reveal = Arc::clone(&doc);
+        let jsonl_valid_rows = Rc::clone(&self.jsonl_valid_rows);
 
         let source_id = glib::timeout_add_local_once(TREE_SEARCH_DEBOUNCE, move || {
             pending_timeout.borrow_mut().take();
@@ -326,6 +388,9 @@ impl TreeSearchState {
 
                         if total == 0 {
                             current_idx.set(None);
+                            if let Some(lv) = list_view_weak.upgrade() {
+                                apply_match_highlight_classes(&lv, false, false);
+                            }
                             if let Some(lbl) = label_weak.upgrade() {
                                 lbl.set_text(&gettext("No matches"));
                             }
@@ -337,15 +402,20 @@ impl TreeSearchState {
                                 entry.remove_css_class("error");
                             }
                             current_idx.set(Some(0));
-                            if let Some(path) = matches_ref.borrow().first().map(|m| m.path.clone())
-                            {
+                            if let Some(m) = matches_ref.borrow().first() {
                                 if let Some(lv) = list_view_weak.upgrade() {
+                                    apply_match_highlight_classes(
+                                        &lv,
+                                        m.matched_key,
+                                        m.matched_value,
+                                    );
                                     reveal_and_select(
                                         &tree_model,
                                         &selection,
                                         &lv,
                                         &doc_for_reveal,
-                                        &path,
+                                        &m.path,
+                                        jsonl_valid_rows.borrow().as_deref(),
                                     );
                                 }
                             }
@@ -384,15 +454,17 @@ impl TreeSearchState {
         };
         self.current_idx.set(Some(next_idx));
 
-        let path_opt = self.matches.borrow().get(next_idx).map(|m| m.path.clone());
+        let match_opt = self.matches.borrow().get(next_idx).cloned();
         let doc_opt = self.current_doc.borrow().clone();
-        if let (Some(path), Some(doc)) = (path_opt, doc_opt) {
+        if let (Some(m), Some(doc)) = (match_opt, doc_opt) {
+            apply_match_highlight_classes(&self.list_view, m.matched_key, m.matched_value);
             reveal_and_select(
                 &self.tree_model,
                 &self.selection,
                 &self.list_view,
                 &doc,
-                &path,
+                &m.path,
+                self.jsonl_valid_rows.borrow().as_deref(),
             );
         }
         update_tree_match_label(&self.match_label, next_idx, total, self.truncated.get());
@@ -409,6 +481,9 @@ pub struct JsonTreeView {
     breadcrumb_bar: Option<gtk::ScrolledWindow>,
     breadcrumb_box: Option<gtk::Box>,
     search_state: Option<Rc<TreeSearchState>>,
+    show_in_raw_cb: ShowInRawSlot,
+    action_group: gio::SimpleActionGroup,
+    current_doc: Rc<RefCell<Option<Arc<JsonValue>>>>,
     invalid_page: adw::StatusPage,
     popover: gtk::PopoverMenu,
 }
@@ -458,8 +533,17 @@ impl JsonTreeView {
 
         popover.set_parent(&list_view);
 
+        let show_in_raw_cb: ShowInRawSlot = Rc::new(RefCell::new(None));
+        let current_doc: Rc<RefCell<Option<Arc<JsonValue>>>> = Rc::new(RefCell::new(None));
+
         let action_group = gio::SimpleActionGroup::new();
-        Self::setup_context_actions(&action_group, &list_view, &context_row, &on_toast);
+        Self::setup_context_actions(
+            &action_group,
+            &list_view,
+            &context_row,
+            &on_toast,
+            &show_in_raw_cb,
+        );
         list_view.insert_action_group("tree", Some(&action_group));
 
         // Double-click or Enter toggles expand/collapse.
@@ -501,6 +585,7 @@ impl JsonTreeView {
                     .valign(gtk::Align::Center)
                     .ellipsize(gtk::pango::EllipsizeMode::End)
                     .hexpand(true)
+                    .css_classes(["json-value"])
                     .build();
 
                 let row_box = gtk::Box::builder()
@@ -637,7 +722,12 @@ impl JsonTreeView {
             for class in TYPE_CSS_CLASSES {
                 value_label.remove_css_class(class);
             }
-            value_label.add_css_class(node.value_kind().css_class());
+            value_label.remove_css_class("status-invalid");
+            if node.is_error() {
+                value_label.add_css_class("status-invalid");
+            } else {
+                value_label.add_css_class(node.value_kind().css_class());
+            }
             value_label.set_text(&node.value_preview());
         });
 
@@ -698,6 +788,25 @@ impl JsonTreeView {
             nav_box.append(&prev_button);
             nav_box.append(&next_button);
 
+            let keys_toggle = gtk::ToggleButton::builder()
+                .label(gettext("Keys"))
+                .active(true)
+                .tooltip_text(gettext("Search Object Keys"))
+                .css_classes(["search-toggle-btn"])
+                .build();
+            let values_toggle = gtk::ToggleButton::builder()
+                .label(gettext("Values"))
+                .active(true)
+                .tooltip_text(gettext("Search Scalar Values"))
+                .css_classes(["search-toggle-btn"])
+                .build();
+            let scope_box = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .css_classes(["linked"])
+                .build();
+            scope_box.append(&keys_toggle);
+            scope_box.append(&values_toggle);
+
             let case_toggle = gtk::ToggleButton::builder()
                 .label("Aa")
                 .tooltip_text(gettext("Match Case"))
@@ -729,6 +838,7 @@ impl JsonTreeView {
             search_row.append(&search_entry);
             search_row.append(&match_label);
             search_row.append(&nav_box);
+            search_row.append(&scope_box);
             search_row.append(&toggles_box);
             search_row.append(&close_button);
 
@@ -744,6 +854,8 @@ impl JsonTreeView {
                 search_bar,
                 search_entry,
                 match_label,
+                keys_toggle,
+                values_toggle,
                 case_toggle,
                 regex_toggle,
                 matches: Rc::new(RefCell::new(Vec::new())),
@@ -753,6 +865,7 @@ impl JsonTreeView {
                 cancel_flag: Rc::new(RefCell::new(Arc::new(AtomicBool::new(false)))),
                 pending_timeout: Rc::new(RefCell::new(None)),
                 current_doc: Rc::new(RefCell::new(None)),
+                jsonl_valid_rows: Rc::new(RefCell::new(None)),
                 tree_model: tree_model.clone(),
                 selection: selection.clone(),
                 list_view: list_view.clone(),
@@ -763,6 +876,18 @@ impl JsonTreeView {
                 state
                     .search_entry
                     .connect_search_changed(move |_| st.schedule_search());
+            }
+            {
+                let st = Rc::clone(&state);
+                state
+                    .keys_toggle
+                    .connect_toggled(move |_| st.schedule_search());
+            }
+            {
+                let st = Rc::clone(&state);
+                state
+                    .values_toggle
+                    .connect_toggled(move |_| st.schedule_search());
             }
             {
                 let st = Rc::clone(&state);
@@ -916,6 +1041,9 @@ impl JsonTreeView {
             breadcrumb_bar,
             breadcrumb_box,
             search_state,
+            show_in_raw_cb,
+            action_group,
+            current_doc,
             invalid_page,
             popover,
         }
@@ -991,6 +1119,10 @@ impl JsonTreeView {
     fn build_context_menu() -> gio::Menu {
         let menu = gio::Menu::new();
 
+        let nav_section = gio::Menu::new();
+        nav_section.append(Some(&gettext("Show in Raw")), Some("tree.show-in-raw"));
+        menu.append_section(None, &nav_section);
+
         let copy_section = gio::Menu::new();
         copy_section.append(Some(&gettext("Copy Key")), Some("tree.copy-key"));
         copy_section.append(Some(&gettext("Copy Value")), Some("tree.copy-value"));
@@ -1016,7 +1148,22 @@ impl JsonTreeView {
         list_view: &gtk::ListView,
         context_row: &Rc<RefCell<Option<gtk::TreeListRow>>>,
         on_toast: &ToastCallback,
+        show_in_raw_cb: &ShowInRawSlot,
     ) {
+        let show_in_raw = gio::SimpleAction::new("show-in-raw", None);
+        show_in_raw.set_enabled(false);
+        {
+            let context_row = Rc::clone(context_row);
+            let show_in_raw_cb = Rc::clone(show_in_raw_cb);
+            show_in_raw.connect_activate(move |_, _| {
+                if let Some(node) = current_node(&context_row) {
+                    if let Some(cb) = show_in_raw_cb.borrow().as_ref() {
+                        cb(node.path_segments());
+                    }
+                }
+            });
+        }
+
         let copy_key = gio::SimpleAction::new("copy-key", None);
         {
             let context_row = Rc::clone(context_row);
@@ -1093,6 +1240,7 @@ impl JsonTreeView {
             });
         }
 
+        group.add_action(&show_in_raw);
         group.add_action(&copy_key);
         group.add_action(&copy_value);
         group.add_action(&copy_path);
@@ -1131,11 +1279,49 @@ impl JsonTreeView {
         }
     }
 
+    pub fn set_on_show_in_raw(&self, callback: Rc<dyn Fn(Vec<PathSegment>)>) {
+        self.show_in_raw_cb.replace(Some(callback));
+    }
+
+    pub fn set_show_in_raw_enabled(&self, enabled: bool) {
+        if let Some(action) = self
+            .action_group
+            .lookup_action("show-in-raw")
+            .and_then(|a| a.downcast::<gio::SimpleAction>().ok())
+        {
+            action.set_enabled(enabled);
+        }
+    }
+
+    pub fn selected_path(&self) -> Option<Vec<PathSegment>> {
+        self.selection
+            .selected_item()
+            .and_then(|item| item.downcast::<gtk::TreeListRow>().ok())
+            .and_then(|row| row.item())
+            .and_then(|item| item.downcast::<JsonNodeObject>().ok())
+            .map(|node| node.path_segments())
+    }
+
+    pub fn reveal_path(&self, path: &[PathSegment]) {
+        if let Some(doc) = self.current_doc.borrow().clone() {
+            reveal_and_select(
+                &self.tree_model,
+                &self.selection,
+                &self.list_view,
+                &doc,
+                path,
+                None,
+            );
+        }
+    }
+
     /// Replaces the tree document lazily, expanding only the root level with no heavy tint.
     pub fn set_document(&self, doc: Arc<JsonValue>) {
+        self.current_doc.replace(Some(Arc::clone(&doc)));
         if let Some(ref st) = self.search_state {
             st.cancel_in_flight();
             st.current_doc.replace(Some(Arc::clone(&doc)));
+            st.jsonl_valid_rows.borrow_mut().take();
             if st.search_bar.is_search_mode() && !st.search_entry.text().is_empty() {
                 st.schedule_search();
             }
@@ -1158,13 +1344,58 @@ impl JsonTreeView {
         self.stack.set_visible_child_name("tree");
     }
 
+    /// Populates the tree with JSON Lines records, keeping exact physical line numbers and
+    /// displaying invalid lines inline without hiding valid records.
+    pub fn set_jsonl_records(&self, doc: &jsonlens_core::JsonlDocument) {
+        let search_doc = Arc::new(doc.valid_values_array());
+        self.current_doc.replace(Some(Arc::clone(&search_doc)));
+
+        let mut nodes = Vec::with_capacity(doc.records.len());
+        let mut valid_rows = Vec::with_capacity(doc.valid_count);
+        for (pos, record) in doc.records.iter().enumerate() {
+            match &record.result {
+                Ok(value) => {
+                    valid_rows.push(pos as u32);
+                    nodes.push(JsonNodeObject::new_jsonl_record(
+                        record.line_number,
+                        Arc::new(value.clone()),
+                    ));
+                }
+                Err(err) => {
+                    nodes.push(JsonNodeObject::new_jsonl_error(record.line_number, err));
+                }
+            }
+        }
+
+        if let Some(ref st) = self.search_state {
+            st.cancel_in_flight();
+            st.current_doc.replace(Some(search_doc));
+            st.jsonl_valid_rows.replace(Some(valid_rows));
+            if st.search_bar.is_search_mode() && !st.search_entry.text().is_empty() {
+                st.schedule_search();
+            }
+        }
+
+        let existing = self.root_store.n_items();
+        self.root_store.splice(0, existing, &nodes);
+
+        self.selection.set_selected(gtk::INVALID_LIST_POSITION);
+        if let (Some(ref bar), Some(ref bc)) = (&self.breadcrumb_bar, &self.breadcrumb_box) {
+            Self::rebuild_breadcrumbs(bar, bc, None, &self.selection, &self.list_view);
+        }
+        self.stack.set_visible_child_name("tree");
+    }
+
     pub fn clear(&self) {
+        self.current_doc.borrow_mut().take();
         if let Some(ref st) = self.search_state {
             st.cancel_in_flight();
             st.current_doc.borrow_mut().take();
+            st.jsonl_valid_rows.borrow_mut().take();
             st.matches.borrow_mut().clear();
             st.current_idx.set(None);
             st.match_label.set_text("");
+            apply_match_highlight_classes(&self.list_view, false, false);
         }
         self.root_store.remove_all();
         self.selection.set_selected(gtk::INVALID_LIST_POSITION);
@@ -1190,9 +1421,29 @@ impl Drop for JsonTreeView {
     }
 }
 
+fn apply_match_highlight_classes(list_view: &gtk::ListView, key: bool, value: bool) {
+    if key {
+        list_view.add_css_class("tree-match-key");
+    } else {
+        list_view.remove_css_class("tree-match-key");
+    }
+    if value {
+        list_view.add_css_class("tree-match-value");
+    } else {
+        list_view.remove_css_class("tree-match-value");
+    }
+}
+
 fn update_tree_match_label(label: &gtk::Label, idx: usize, total: usize, truncated: bool) {
-    let suffix = if truncated { "+" } else { "" };
-    label.set_text(&format!("{} / {total}{suffix}", idx + 1));
+    if truncated {
+        label.set_text(&format!("{} / {total}+", idx + 1));
+        label.set_tooltip_text(Some(&format!(
+            "Showing first {DEFAULT_MAX_TREE_MATCHES} matches (limit reached)"
+        )));
+    } else {
+        label.set_text(&format!("{} / {total}", idx + 1));
+        label.set_tooltip_text(None);
+    }
 }
 
 fn reveal_and_select(
@@ -1201,13 +1452,30 @@ fn reveal_and_select(
     list_view: &gtk::ListView,
     root_doc: &JsonValue,
     path: &[PathSegment],
+    jsonl_valid_rows: Option<&[u32]>,
 ) {
-    let Some(mut current_row) = tree_model.child_row(0) else {
-        return;
+    let (mut current_row, mut current_val, segments) = if let Some(valid_rows) = jsonl_valid_rows {
+        let Some(PathSegment::Index(valid_idx)) = path.first() else {
+            return;
+        };
+        let Some(&root_pos) = valid_rows.get(*valid_idx) else {
+            return;
+        };
+        let Some(row) = tree_model.child_row(root_pos) else {
+            return;
+        };
+        let Some(val) = root_doc.get(*valid_idx) else {
+            return;
+        };
+        (row, val, &path[1..])
+    } else {
+        let Some(row) = tree_model.child_row(0) else {
+            return;
+        };
+        (row, root_doc, path)
     };
-    let mut current_val = root_doc;
 
-    for segment in path {
+    for segment in segments {
         if !current_row.is_expandable() {
             return;
         }

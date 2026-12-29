@@ -57,6 +57,12 @@
             <property name="action-name">win.view-raw</property>
           </object>
         </child>
+        <child>
+          <object class="AdwShortcutsItem">
+            <property name="title" translatable="yes" context="shortcut window">Jump Between Tree and Raw</property>
+            <property name="action-name">win.jump-view</property>
+          </object>
+        </child>
       </object>
     </child>
     <child>
@@ -64,7 +70,7 @@
         <property name="title" translatable="yes">Editing, Search &amp; Query</property>
         <child>
           <object class="AdwShortcutsItem">
-            <property name="title" translatable="yes" context="shortcut window">Find in JSON</property>
+            <property name="title" translatable="yes" context="shortcut window">Find in Tree or Raw JSON</property>
             <property name="action-name">win.search</property>
           </object>
         </child>

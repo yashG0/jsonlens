@@ -397,4 +397,92 @@ mod tests {
         .unwrap();
         assert_eq!(nulls.matches.len(), 1);
     }
+
+    #[test]
+    fn handles_empty_query_disabled_flags_and_empty_containers() {
+        let cancel = AtomicBool::new(false);
+        let empty_obj = parse_json("{}").unwrap();
+
+        let no_query = search_tree(&empty_obj, &TreeSearchOptions::default(), &cancel, 10).unwrap();
+        assert!(no_query.matches.is_empty());
+
+        let both_off = search_tree(
+            &sample(),
+            &TreeSearchOptions {
+                query: "a".into(),
+                match_keys: false,
+                match_values: false,
+                ..Default::default()
+            },
+            &cancel,
+            10,
+        )
+        .unwrap();
+        assert!(both_off.matches.is_empty());
+    }
+
+    #[test]
+    fn searches_deeply_nested_unicode_and_duplicate_keys() {
+        let cancel = AtomicBool::new(false);
+
+        // 100 levels deep (no stack overflow)
+        let mut deep_raw = String::new();
+        for _ in 0..100 {
+            deep_raw.push_str(r#"{"n":"#);
+        }
+        deep_raw.push_str(r#"{"café":"日本語 🚀"}"#);
+        for _ in 0..100 {
+            deep_raw.push('}');
+        }
+        let deep = parse_json(&deep_raw).unwrap();
+
+        let key_hit = search_tree(
+            &deep,
+            &TreeSearchOptions {
+                query: "CAFÉ".into(),
+                case_sensitive: false,
+                match_keys: true,
+                match_values: false,
+                ..Default::default()
+            },
+            &cancel,
+            10,
+        )
+        .unwrap();
+        assert_eq!(key_hit.matches.len(), 1);
+        assert_eq!(key_hit.matches[0].path.len(), 101);
+        assert!(key_hit.matches[0].matched_key);
+
+        let emoji_hit = search_tree(
+            &deep,
+            &TreeSearchOptions {
+                query: "日本語 🚀".into(),
+                match_keys: false,
+                match_values: true,
+                ..Default::default()
+            },
+            &cancel,
+            10,
+        )
+        .unwrap();
+        assert_eq!(emoji_hit.matches.len(), 1);
+        assert!(emoji_hit.matches[0].matched_value);
+
+        // Same key across sibling objects
+        let siblings = parse_json(r#"{"a":{"id":1},"b":{"id":2}}"#).unwrap();
+        let ids = search_tree(
+            &siblings,
+            &TreeSearchOptions {
+                query: "id".into(),
+                match_keys: true,
+                match_values: false,
+                ..Default::default()
+            },
+            &cancel,
+            10,
+        )
+        .unwrap();
+        assert_eq!(ids.matches.len(), 2);
+        assert_ne!(ids.matches[0].path, ids.matches[1].path);
+    }
 }

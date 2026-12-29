@@ -1,5 +1,15 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <schemalist gettext-domain="jsonlens">
 	<schema id="me.yashgaurkar.JsonLens" path="/me/yashgaurkar/JsonLens/">
+		<key name="enable-query-history" type="b">
+			<default>true</default>
+			<summary>Save JSONPath query history</summary>
+			<description>Remember the last 20 successful JSONPath queries. Document contents and query results are never stored; filter expressions themselves may contain sensitive values.</description>
+		</key>
+		<key name="query-history" type="as">
+			<default>[]</default>
+			<summary>Recent JSONPath queries</summary>
+			<description>Most-recent-first list of up to 20 successful JSONPath expressions entered by the user.</description>
+		</key>
 	</schema>
 </schemalist>
