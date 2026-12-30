@@ -15,6 +15,8 @@ Built with **Rust**, **GTK4**, **Libadwaita**, and **GtkSourceView 5**.
 [![GTK4 / Libadwaita](https://img.shields.io/badge/GTK4-Libadwaita-1f5fb0.svg)](https://libadwaita.org/)
 
 <p>
+  <a href="https://jsonlens.yashgaurkar.me/">Website</a> ·
+  <a href="https://github.com/yashG0/jsonlens/releases/tag/v1.3.0">Download</a> ·
   <a href="#screenshots">Screenshots</a> ·
   <a href="#features">Features</a> ·
   <a href="#cli--piping">CLI &amp; Piping</a> ·
